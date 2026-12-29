@@ -1,0 +1,130 @@
+# LocalLLM（Android 端侧 GGUF 推理应用）
+
+Kotlin + Jetpack Compose (Material3) + MVVM + Room + Coroutines/Flow + llama.cpp (CMake + JNI)。
+模型加载后，对话、历史与参数调整完全离线；仅下载阶段需要网络。
+
+## 1. 第三方二进制获取与目录约定
+
+### 1.1 llama.cpp（固定 commit `b4900`）
+
+本工程 JNI 严格对齐 `ggml-org/llama.cpp` commit `b4900` 的 C API
+（`llama_model_load_from_file`、`llama_init_from_model`、`llama_decode`、`llama_sampler_*` 等）。
+请将其放入 `app/src/main/cpp/llama.cpp`（作为 git submodule 或固定 commit 拷贝）：
+
+```bash
+cd LocalLLM
+git init
+git submodule add -b b4900 https://github.com/ggml-org/llama.cpp.git app/src/main/cpp/llama.cpp
+cd app/src/main/cpp/llama.cpp && git checkout b4900
+```
+
+或使用压缩包（无需 git submodule）：
+
+```bash
+curl -L https://github.com/ggml-org/llama.cpp/archive/refs/tags/b4900.tar.gz -o llama.tar.gz
+mkdir -p app/src/main/cpp/llama.cpp
+tar -xzf llama.tar.gz -C app/src/main/cpp/llama.cpp --strip-components=1
+```
+
+> 目录约定：`app/src/main/cpp/CMakeLists.txt` 使用 `add_subdirectory(llama.cpp)`，
+> 链接 `llama`、`ggml`、`android`、`log` 并产出 `libllama_jni.so`。
+
+### 1.2 Vulkan 着色器编译器 glslc（Vulkan 必需）
+
+commit `b4900` 的 `ggml/src/ggml-vulkan/CMakeLists.txt` 需要 `Vulkan_GLSLC_EXECUTABLE`
+与 PATH 中的 `glslc`（Android NDK 不自带 glslc）。推荐使用 Debian `glslc_2023.2-1_amd64.deb`
+（与 NDK 的 Vulkan 1.0/1.1  ABI 及 `vulkan-shaders-gen` 保持一致；更新版本的 glslc 会启用
+cooperative matrix 宏，而 Android 交叉编译的 shader 生成器不会定义同名宏，导致编译不匹配）。
+
+```bash
+# Debian/Ubuntu 可直接下载 deb 解包：
+curl -LO https://deb.debian.org/debian/pool/main/s/shaderc/glslc_2023.2-1_amd64.deb
+curl -LO https://deb.debian.org/debian/pool/main/s/shaderc/libshaderc1_2023.2-1_amd64.deb
+dpkg-deb -x glslc_2023.2-1_amd64.deb /opt/glslc
+dpkg-deb -x libshaderc1_2023.2-1_amd64.deb /opt/glslc
+export PATH="/opt/glslc/usr/bin:$PATH"
+export LD_LIBRARY_PATH="/opt/glslc/usr/lib/x86_64-linux-gnu:$LD_LIBRARY_PATH"
+```
+
+`local.properties`：
+
+```properties
+sdk.dir=/path/to/Android/Sdk
+llama.glslc=/opt/glslc/usr/bin/glslc
+# 若暂不启用 Vulkan（纯 CPU 调试），可设置：
+# llama.vulkan=false
+```
+
+`app/src/main/cpp/third_party/vulkan/` 已附带 Khronos Vulkan-Headers v1.3.275 的
+C++ 头文件（`vulkan.hpp` 等，Apache-2.0 OR MIT），因为 Android NDK 只提供 `vulkan.h`。
+
+> 运行时说明：Android API 26/27 的系统 `libvulkan.so` 仅包含 Vulkan 1.0 符号，
+> 因此应用在该系统上自动使用 CPU；API 28+ 才启用 Vulkan GPU 卸载。
+> `llama_jni.cpp` 通过 `dlopen("libvulkan.so")` 动态解析 3 个 Vulkan 1.1 入口点，
+> 保证 minSdk 26 可链接，同时在新系统上调用真实 Vulkan 驱动。
+
+也可通过环境变量 `LOCALLLM_GLSLC` / `LOCALLLM_VULKAN` 传入。
+Gradle 默认传入 `-DLLAMA_VULKAN=ON -DGGML_VULKAN=ON`，并由 CMake 将 `LLAMA_VULKAN` 映射到
+commit `b4900` 实际生效的 `GGML_VULKAN` 选项；同时关闭 OpenMP、native 架构自动探测与 x86 专有指令，
+在 `arm64-v8a` 启用 `armv8-a`（NEON 基线）。
+
+### 1.3 Android 环境
+
+- Android Studio Ladybug+ / AGP 8.7.3 / Gradle 8.10.2 / JDK 17
+- compileSdk 35, minSdk 26, targetSdk 35
+- NDK 27.1.12297006 + CMake 3.22.1
+- ABI：`arm64-v8a`（主）、`x86_64`（模拟器调试）
+
+### 1.4 模型文件
+
+推荐先用 ≤1B 的 Q4_K_M GGUF 验证，例如：
+
+- HuggingFace：`Qwen/Qwen2.5-0.5B-Instruct-GGUF` → `qwen2.5-0.5b-instruct-q4_k_m.gguf`
+- 魔搭：`Qwen/Qwen2.5-0.5B-Instruct-GGUF`
+
+应用内「下载/导入」页支持 HF 直连 / hf-mirror.com 镜像 / 魔搭 / 本地 SAF 导入，
+带 HTTP Range 断点续传、大小校验、失败重试、并发上限 2、Wi-Fi/移动网络提示。
+
+## 2. 编译
+
+```bash
+export PATH="/opt/glslc/usr/bin:$PATH"
+export LD_LIBRARY_PATH="/opt/glslc/usr/lib/x86_64-linux-gnu:$LD_LIBRARY_PATH"
+./gradlew assembleDebug
+```
+
+产物：`app/build/outputs/apk/debug/app-debug.apk`（含 `arm64-v8a` 与 `x86_64` 的 `libllama_jni.so`）。
+GitHub Releases 中已提供预编译的 `app-debug.apk`，可直接安装体验。
+
+安装：
+
+```bash
+./gradlew installDebug
+```
+
+## 3. JNI 接口清单
+
+`app/src/main/cpp/llama_jni.cpp` 仅实现以下 7 个方法，与 `LlamaEngine.kt` 一一对应：
+
+| Kotlin external fun | JNI 符号 |
+| --- | --- |
+| `nativeInit(): Boolean` | `Java_com_local_llm_engine_LlamaEngine_nativeInit` |
+| `nativeBackendInfo(): String` | `Java_com_local_llm_engine_LlamaEngine_nativeBackendInfo` |
+| `nativeLoadModel(path, paramsJson): Long` | `Java_com_local_llm_engine_LlamaEngine_nativeLoadModel` |
+| `nativeFreeModel(handle)` | `Java_com_local_llm_engine_LlamaEngine_nativeFreeModel` |
+| `nativeGenerate(handle, prompt, paramsJson, callback)` | `Java_com_local_llm_engine_LlamaEngine_nativeGenerate` |
+| `nativeStop(handle)` | `Java_com_local_llm_engine_LlamaEngine_nativeStop` |
+| `nativeModelInfo(handle): String` | `Java_com_local_llm_engine_LlamaEngine_nativeModelInfo` |
+
+`prompt` 为 JSON 消息数组（`[{"role":"user","content":"..."}]`），C++ 侧调用
+`llama_chat_apply_template` 应用 GGUF 内置模板（无模板时使用通用回退），
+随后完成 tokenize、`llama_batch`、`llama_decode`、采样器链与流式回调。
+回调在通过 `AttachCurrentThread` 挂载的线程执行，并在结束时正确 `DetachCurrentThread`。
+
+## 4. GPU 崩溃兜底链路
+
+1. 加载前若 `nGpuLayers > 0` 且未标记崩溃，写入持久化 `pending_gpu_attempt`。
+2. 若 `nativeLoadModel` 返回 0，标记 `gpu_crashed=true`，以 `nGpuLayers=0` 立即重试一次并弹出提示。
+3. 若进程在 GPU 加载途中被驱动杀死，下次启动 `BackendProbe.recoverFromPendingGpuAttempt()` 自动写入
+   `gpu_crashed=true`，避免反复触发驱动崩溃。
+4. 设置页与后端信息页均提供「重置 GPU 崩溃标记」。
