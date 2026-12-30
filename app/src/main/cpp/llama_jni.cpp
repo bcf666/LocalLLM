@@ -30,6 +30,8 @@
 
 namespace {
 
+void appendUtf8(std::string & out, uint32_t cp);
+
 // ---------------------------------------------------------------------------
 // Minimal JSON reader/writer (no third-party dependency)
 // ---------------------------------------------------------------------------
@@ -91,23 +93,6 @@ private:
     bool consume(char c) {
         if (i_ < s_.size() && s_[i_] == c) { ++i_; return true; }
         return false;
-    }
-    static void appendUtf8(std::string & out, uint32_t cp) {
-        if (cp <= 0x7F) {
-            out.push_back(static_cast<char>(cp));
-        } else if (cp <= 0x7FF) {
-            out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
-            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-        } else if (cp <= 0xFFFF) {
-            out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
-            out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
-            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-        } else {
-            out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
-            out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
-            out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
-            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-        }
     }
     uint32_t hex4() {
         uint32_t v = 0;
@@ -236,17 +221,94 @@ std::string jsonEscape(const std::string & s) {
     return out;
 }
 
-std::string jstringToStd(JNIEnv * env, jstring s) {
-    if (s == nullptr) return {};
-    const char * chars = env->GetStringUTFChars(s, nullptr);
-    if (chars == nullptr) return {};
-    std::string out(chars);
-    env->ReleaseStringUTFChars(s, chars);
+// JNI's GetStringUTFChars/NewStringUTF use Modified UTF-8 (CESU-8 for
+// surrogate pairs), while llama.cpp requires/consumes standard UTF-8.
+// Convert through UTF-16 explicitly so Chinese text, emoji and NUL survive.
+void appendUtf8(std::string & out, uint32_t cp) {
+    if (cp > 0x10FFFF) cp = 0xFFFD;
+    if (cp <= 0x7F) {
+        out.push_back(static_cast<char>(cp));
+    } else if (cp <= 0x7FF) {
+        out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    } else if (cp <= 0xFFFF) {
+        out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+        out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    } else {
+        out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
+        out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+        out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    }
+}
+
+std::string utf16ToUtf8(const jchar * chars, jsize len) {
+    std::string out;
+    out.reserve(static_cast<size_t>(len) * 3);
+    for (jsize i = 0; i < len; ++i) {
+        uint32_t cp = chars[i];
+        if (cp >= 0xD800 && cp <= 0xDBFF && i + 1 < len &&
+            chars[i + 1] >= 0xDC00 && chars[i + 1] <= 0xDFFF) {
+            uint32_t lo = chars[++i];
+            cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+        } else if (cp >= 0xD800 && cp <= 0xDFFF) {
+            cp = 0xFFFD;
+        }
+        appendUtf8(out, cp);
+    }
     return out;
 }
 
+jstring utf8ToJstring(JNIEnv * env, const std::string & s) {
+    std::vector<jchar> utf16;
+    utf16.reserve(s.size());
+    size_t i = 0;
+    while (i < s.size()) {
+        unsigned char c = static_cast<unsigned char>(s[i]);
+        uint32_t cp = 0;
+        int extra = 0;
+        if (c < 0x80) {
+            cp = c;
+        } else if ((c & 0xE0) == 0xC0 && i + 1 < s.size()) {
+            cp = c & 0x1Fu; extra = 1;
+        } else if ((c & 0xF0) == 0xE0 && i + 2 < s.size()) {
+            cp = c & 0x0Fu; extra = 2;
+        } else if ((c & 0xF8) == 0xF0 && i + 3 < s.size()) {
+            cp = c & 0x07u; extra = 3;
+        } else {
+            cp = 0xFFFD;
+        }
+        ++i;
+        bool invalid = false;
+        for (int k = 0; k < extra; ++k) {
+            unsigned char cc = static_cast<unsigned char>(s[i++]);
+            if ((cc & 0xC0) != 0x80) { invalid = true; break; }
+            cp = (cp << 6) | (cc & 0x3Fu);
+        }
+        if (invalid || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) cp = 0xFFFD;
+        if (cp <= 0xFFFF) {
+            utf16.push_back(static_cast<jchar>(cp));
+        } else {
+            cp -= 0x10000;
+            utf16.push_back(static_cast<jchar>(0xD800 + (cp >> 10)));
+            utf16.push_back(static_cast<jchar>(0xDC00 + (cp & 0x3FF)));
+        }
+    }
+    return env->NewString(utf16.data(), static_cast<jsize>(utf16.size()));
+}
+
+std::string jstringToStd(JNIEnv * env, jstring s) {
+    if (s == nullptr) return {};
+    const jsize len = env->GetStringLength(s);
+    if (len <= 0) return {};
+    std::vector<jchar> chars(static_cast<size_t>(len));
+    env->GetStringRegion(s, 0, len, chars.data());
+    return utf16ToUtf8(chars.data(), len);
+}
+
 jstring stdToJstring(JNIEnv * env, const std::string & s) {
-    return env->NewStringUTF(s.c_str());
+    return utf8ToJstring(env, s);
 }
 
 void throwJava(JNIEnv * env, const char * msg) {
@@ -392,10 +454,10 @@ bool abortCallback(void * data) {
 
 bool progressCallback(float progress, void * data) {
     (void) data;
-    static int lastBucket = -1;
+    static std::atomic<int> lastBucket{-1};
     int bucket = static_cast<int>(progress * 10.0f);
-    if (bucket != lastBucket) {
-        lastBucket = bucket;
+    int expected = lastBucket.load();
+    if (bucket != expected && lastBucket.compare_exchange_strong(expected, bucket)) {
         LOGI("model load progress: %d%%", std::min(100, bucket * 10));
     }
     return true;
@@ -563,6 +625,7 @@ void runGeneration(const std::shared_ptr<Session> & session,
                    const SampleParams & p,
                    JavaVM * vm,
                    jobject callback) {
+    g_lastError.clear();
     std::string reason = "done";
     llama_sampler * sampler = nullptr;
 
@@ -631,6 +694,10 @@ void runGeneration(const std::shared_ptr<Session> & session,
         if (session->stop.load()) { finish("stopped"); return; }
         int32_t count = std::min(nBatch, nPrompt - offset);
         llama_batch batch = llama_batch_init(count, 0, 1);
+        // llama_batch_init leaves n_tokens = 0; llama_decode uses it as the
+        // token count and asserts n_tokens_all <= n_batch. Missing this line
+        // makes every prompt decode fail (or abort) at runtime.
+        batch.n_tokens = count;
         for (int32_t j = 0; j < count; ++j) {
             batch.token[j] = tokens[static_cast<size_t>(offset + j)];
             batch.pos[j] = offset + j;
@@ -641,7 +708,8 @@ void runGeneration(const std::shared_ptr<Session> & session,
         int32_t rc = llama_decode(session->ctx, batch);
         llama_batch_free(batch);
         if (rc != 0) {
-            LOGE("llama_decode prompt failed: %d", rc);
+            g_lastError = "llama_decode prompt failed: " + std::to_string(rc);
+            LOGE("%s", g_lastError.c_str());
             finish("error");
             return;
         }
@@ -684,6 +752,8 @@ void runGeneration(const std::shared_ptr<Session> & session,
         llama_sampler_accept(sampler, id);
         llama_batch next = llama_batch_get_one(&id, 1);
         if (llama_decode(session->ctx, next) != 0) {
+            g_lastError = "llama_decode token failed";
+            LOGE("%s", g_lastError.c_str());
             reason = "error";
             break;
         }
@@ -830,14 +900,22 @@ Java_com_local_llm_engine_LlamaEngine_nativeLoadModel(JNIEnv * env, jclass,
     }
 
     llama_context_params cparams = llama_context_default_params();
-    cparams.n_ctx = static_cast<uint32_t>(p.n_ctx);
-    cparams.n_batch = static_cast<uint32_t>(p.n_batch);
-    cparams.n_ubatch = static_cast<uint32_t>(p.n_ubatch);
+    cparams.n_ctx = static_cast<uint32_t>(std::max(256, p.n_ctx));
+    // llama_decode asserts n_tokens_all <= n_batch; n_batch > n_ctx can also
+    // overflow the KV cache. Keep ubatch <= batch <= ctx regardless of UI input.
+    cparams.n_batch = static_cast<uint32_t>(std::max(32, std::min(p.n_batch, static_cast<int32_t>(cparams.n_ctx))));
+    cparams.n_ubatch = static_cast<uint32_t>(std::max(32, std::min(std::min(p.n_ubatch, p.n_batch),
+                                                                    static_cast<int32_t>(cparams.n_batch))));
     cparams.n_threads = p.n_threads;
     cparams.n_threads_batch = p.n_threads_batch;
     cparams.flash_attn = p.flash_attn;
-    cparams.rope_freq_base = p.rope_freq_base;
-    cparams.rope_freq_scale = p.rope_freq_scale;
+    // 0 = inherit RoPE frequencies from GGUF metadata (critical for Llama 3 /
+    // Qwen / DeepSeek). Only override when the user explicitly changed them.
+    if (std::fabs(p.rope_freq_base - 10000.0f) > 1e-3f ||
+        std::fabs(p.rope_freq_scale - 1.0f) > 1e-4f) {
+        cparams.rope_freq_base = p.rope_freq_base;
+        cparams.rope_freq_scale = p.rope_freq_scale;
+    }
     cparams.type_k = (p.kv_cache_type == "q8_0") ? GGML_TYPE_Q8_0 : GGML_TYPE_F16;
     cparams.type_v = (p.kv_cache_type == "q8_0") ? GGML_TYPE_Q8_0 : GGML_TYPE_F16;
     cparams.abort_callback = abortCallback;

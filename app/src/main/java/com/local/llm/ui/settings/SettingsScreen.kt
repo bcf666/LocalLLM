@@ -1,6 +1,7 @@
 package com.local.llm.ui.settings
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -10,6 +11,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
@@ -19,6 +21,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -35,6 +38,7 @@ import com.local.llm.engine.EffectTiming
 import com.local.llm.ui.components.DropdownRow
 import com.local.llm.ui.components.ParamGroup
 import com.local.llm.ui.components.SwitchRow
+import com.local.llm.util.CrashHandler
 import com.local.llm.util.FileUtils
 import kotlinx.coroutines.launch
 
@@ -53,6 +57,8 @@ fun SettingsScreen(
     var source by remember { mutableStateOf(prefs.defaultSource) }
     var logEnabled by remember { mutableStateOf(prefs.logEnabled) }
     var cellular by remember { mutableStateOf(prefs.allowCellularDownload) }
+    var crashLogDialog by remember { mutableStateOf(false) }
+    var crashLog by remember { mutableStateOf("") }
 
     LaunchedEffect(Unit) {
         ServiceLocator.models().scanLocalModels()
@@ -132,6 +138,14 @@ fun SettingsScreen(
                 OutlinedButton(onClick = onOpenBackendInfo, modifier = Modifier.fillMaxWidth()) {
                     Text("后端信息（CPU / Vulkan / GPU）")
                 }
+                Spacer(Modifier.height(6.dp))
+                OutlinedButton(
+                    onClick = {
+                        crashLog = CrashHandler.readLastCrash(context)
+                        crashLogDialog = true
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("查看最近崩溃日志") }
             }
 
             ParamGroup("GPU 崩溃恢复") {
@@ -150,5 +164,29 @@ fun SettingsScreen(
                 ) { Text("重置 GPU 崩溃标记") }
             }
         }
+    }
+    if (crashLogDialog) {
+        AlertDialog(
+            onDismissRequest = { crashLogDialog = false },
+            title = { Text("最近崩溃日志") },
+            text = {
+                SelectionContainer {
+                    Text(
+                        crashLog.ifBlank { "暂无崩溃记录" },
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 18
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    CrashHandler.clear(context)
+                    crashLogDialog = false
+                }) { Text("清空并关闭") }
+            },
+            dismissButton = {
+                TextButton(onClick = { crashLogDialog = false }) { Text("关闭") }
+            }
+        )
     }
 }

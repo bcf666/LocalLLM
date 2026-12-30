@@ -186,10 +186,19 @@ class ChatViewModel : ViewModel() {
                                     tokenEstimate = Formatter.estimateTokens(content)
                                 )
                             }
-                            if (ev.reason == "error") _error.value = "生成过程中发生原生错误"
+                            _partialText.value = ""
+                            if (ev.reason == "error") {
+                                val detail = runCatching {
+                                    org.json.JSONObject(com.local.llm.engine.LlamaEngine.rawBackendInfo())
+                                        .optString("last_error", "")
+                                }.getOrDefault("")
+                                _error.value = if (detail.isNotBlank())
+                                    "生成过程中发生原生错误：$detail" else "生成过程中发生原生错误"
+                            }
                             _isGenerating.value = false
                         }
                         is GenerationEvent.Error -> {
+                            _partialText.value = ""
                             _error.value = ev.message
                             _isGenerating.value = false
                         }

@@ -1,0 +1,82 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Soft halo around the local-inference chip -->
+    <path
+        android:pathData="M54,54m-24,0a24,24 0,1,0 48,0a24,24 0,1,0 -48,0"
+        android:fillColor="#22D3EE"
+        android:fillAlpha="0.16" />
+    <path
+        android:pathData="M56,56m-20,0a20,20 0,1,0 40,0a20,20 0,1,0 -40,0"
+        android:fillColor="#A855F7"
+        android:fillAlpha="0.14" />
+
+    <!-- Circuit pins: 3 per side -->
+    <path
+        android:pathData="M41.5,24.2h1.7v7.5h-1.7z M53.15,24.2h1.7v7.5h-1.7z M64.8,24.2h1.7v7.5h-1.7z
+                          M41.5,76.3h1.7v7.5h-1.7z M53.15,76.3h1.7v7.5h-1.7z M64.8,76.3h1.7v7.5h-1.7z
+                          M24.2,41.5h7.5v1.7h-7.5z M24.2,53.15h7.5v1.7h-7.5z M24.2,64.8h7.5v1.7h-7.5z
+                          M76.3,41.5h7.5v1.7h-7.5z M76.3,53.15h7.5v1.7h-7.5z M76.3,64.8h7.5v1.7h-7.5z"
+        android:fillColor="#38E0F0" />
+
+    <!-- Chip body -->
+    <path
+        android:pathData="M41.35,32.65h25.3a8.7,8.7 0,0 1,8.7 8.7v25.3a8.7,8.7 0,0 1,-8.7 8.7h-25.3a8.7,8.7 0,0 1,-8.7 -8.7v-25.3a8.7,8.7 0,0 1,8.7 -8.7z"
+        android:fillColor="#111C42" />
+
+    <!-- Cyan-to-violet gradient chip border -->
+    <path
+        android:pathData="M41.35,32.65h25.3a8.7,8.7 0,0 1,8.7 8.7v25.3a8.7,8.7 0,0 1,-8.7 8.7h-25.3a8.7,8.7 0,0 1,-8.7 -8.7v-25.3a8.7,8.7 0,0 1,8.7 -8.7z"
+        android:strokeWidth="1.5">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:type="linear"
+                android:startX="32" android:startY="32"
+                android:endX="76" android:endY="76"
+                android:startColor="#2DE5F0"
+                android:endColor="#B068FF" />
+        </aapt:attr>
+    </path>
+
+    <!-- Neural links inside the chip -->
+    <path
+        android:pathData="M54,54L42.36,42.36 M54,54L65.64,42.36 M54,54L42.36,65.64 M54,54L65.64,65.64"
+        android:strokeColor="#60C8FF"
+        android:strokeAlpha="0.8"
+        android:strokeWidth="1.1"
+        android:strokeLineCap="round" />
+    <path
+        android:pathData="M42.36,42.36L65.64,42.36 M42.36,65.64L65.64,65.64"
+        android:strokeColor="#6E69F5"
+        android:strokeAlpha="0.6"
+        android:strokeWidth="0.8" />
+
+    <!-- Four satellite nodes -->
+    <path
+        android:pathData="M42.36,42.36m-2.9,0a2.9,2.9 0,1,0 5.8,0a2.9,2.9 0,1,0 -5.8,0
+                          M65.64,42.36m-2.9,0a2.9,2.9 0,1,0 5.8,0a2.9,2.9 0,1,0 -5.8,0
+                          M42.36,65.64m-2.9,0a2.9,2.9 0,1,0 5.8,0a2.9,2.9 0,1,0 -5.8,0
+                          M65.64,65.64m-2.9,0a2.9,2.9 0,1,0 5.8,0a2.9,2.9 0,1,0 -5.8,0"
+        android:fillColor="#38E8F5"
+        android:strokeColor="#DCFCFF"
+        android:strokeWidth="0.5" />
+
+    <!-- Central AI core -->
+    <path
+        android:pathData="M54,54m-6.3,0a6.3,6.3 0,1,0 12.6,0a6.3,6.3 0,1,0 -12.6,0"
+        android:fillColor="#AF76FF"
+        android:strokeColor="#F0F5FF"
+        android:strokeWidth="0.7" />
+    <path
+        android:pathData="M54,54m-3.15,0a3.15,3.15 0,1,0 6.3,0a3.15,3.15 0,1,0 -6.3,0"
+        android:fillColor="#EBFAFF" />
+    <!-- Four-point sparkle -->
+    <path
+        android:pathData="M54,48.6L55.1,52.9L59.4,54L55.1,55.1L54,59.4L52.9,55.1L48.6,54L52.9,52.9Z"
+        android:fillColor="#FFFFFF" />
+</vector>

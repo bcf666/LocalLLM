@@ -3,6 +3,12 @@
 Kotlin + Jetpack Compose (Material3) + MVVM + Room + Coroutines/Flow + llama.cpp (CMake + JNI)。
 模型加载后，对话、历史与参数调整完全离线；仅下载阶段需要网络。
 
+> **v1.0.1 更新**：修复首次对话必然触发的 `llama_decode` 失败（补齐 `batch.n_tokens`）；
+> 改用 UTF-16 ↔ 标准 UTF-8 显式转换解决中文/emoji 的 JNI Modified UTF-8 问题；
+> 保留 GGUF 自带 RoPE 参数、约束 `n_ubatch <= n_batch <= n_ctx`；
+> 生成结束后清理流式气泡、展示原生错误详情，并新增崩溃日志捕获与查看入口；
+> 启用全新自适应应用图标（深蓝紫渐变 + 发光芯片神经网络矢量图标 + 各密度 PNG）。
+
 ## 1. 第三方二进制获取与目录约定
 
 ### 1.1 llama.cpp（固定 commit `b4900`）
@@ -128,3 +134,11 @@ GitHub Releases 中已提供预编译的 `app-debug.apk`，可直接安装体验
 3. 若进程在 GPU 加载途中被驱动杀死，下次启动 `BackendProbe.recoverFromPendingGpuAttempt()` 自动写入
    `gpu_crashed=true`，避免反复触发驱动崩溃。
 4. 设置页与后端信息页均提供「重置 GPU 崩溃标记」。
+
+## 5. 图标与诊断
+
+- 应用图标：`app/src/main/res/mipmap-anydpi-v26/ic_launcher*.xml`（自适应矢量图标，
+  前景 `drawable/ic_launcher_foreground.xml`、背景 `drawable/ic_launcher_background.xml`），
+  另附 `mipmap-mdpi` ～ `mipmap-xxxhdpi` 的全尺寸及圆形 PNG 兜底。
+- 崩溃诊断：`App.kt` 安装 `CrashHandler`，未捕获异常（含原生崩溃前的 Java 栈）写入
+  `filesDir/crash-last.log`，可在「设置 → 查看最近崩溃日志」中查看与清空。
