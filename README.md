@@ -3,6 +3,13 @@
 Kotlin + Jetpack Compose (Material3) + MVVM + Room + Coroutines/Flow + llama.cpp (CMake + JNI)。
 模型加载后，对话、历史与参数调整完全离线；仅下载阶段需要网络。
 
+> **v1.0.2 更新**：修复加载阶段闪退。ggml-vulkan（b4900）在系统 Vulkan < 1.2 或
+> `vkCreateInstance` 失败时会调用 `GGML_ABORT("fatal error")` 直接终止进程，Java 层无法捕获。
+> 新增独立编译单元 `vulkan_probe.cpp`，在 `nativeBackendInfo` / `nativeLoadModel` 触及
+> ggml Vulkan 设备枚举前用真实 Vulkan API 完成版本与实例探测（并过滤软件渲染设备），
+> 不满足即强制纯 CPU 加载；同时将 `nativeLoadModel` 移出主线程避免 ANR，增加 GGUF 文件头校验
+> 与 C++ 异常捕获，把 GPU 崩溃标记改为 `SharedPreferences.commit()` 同步落盘。
+
 > **v1.0.1 更新**：修复首次对话必然触发的 `llama_decode` 失败（补齐 `batch.n_tokens`）；
 > 改用 UTF-16 ↔ 标准 UTF-8 显式转换解决中文/emoji 的 JNI Modified UTF-8 问题；
 > 保留 GGUF 自带 RoPE 参数、约束 `n_ubatch <= n_batch <= n_ctx`；
@@ -39,7 +46,7 @@ tar -xzf llama.tar.gz -C app/src/main/cpp/llama.cpp --strip-components=1
 
 commit `b4900` 的 `ggml/src/ggml-vulkan/CMakeLists.txt` 需要 `Vulkan_GLSLC_EXECUTABLE`
 与 PATH 中的 `glslc`（Android NDK 不自带 glslc）。推荐使用 Debian `glslc_2023.2-1_amd64.deb`
-（与 NDK 的 Vulkan 1.0/1.1  ABI 及 `vulkan-shaders-gen` 保持一致；更新版本的 glslc 会启用
+（与 Android 交叉编译的 `vulkan-shaders-gen` 保持一致；更新版本的 glslc 会启用
 cooperative matrix 宏，而 Android 交叉编译的 shader 生成器不会定义同名宏，导致编译不匹配）。
 
 ```bash

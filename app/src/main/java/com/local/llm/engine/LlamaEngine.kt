@@ -103,58 +103,68 @@ object LlamaEngine {
     fun backendInfo(): BackendInfo = BackendInfo.fromJson(rawBackendInfo(), probe.isGpuCrashed)
 
     suspend fun loadModel(path: String, config: InferenceConfig): Result<LoadResult> =
-        lock.withLock {
-            ensureInitialized()
-            state.value = EngineState.Loading(path)
-            try {
-                if (handle != 0L) nativeFreeModel(handle)
-                handle = 0L
-                loadedPath = null
+        withContext(Dispatchers.Default) {
+            lock.withLock {
+                ensureInitialized()
+                state.value = EngineState.Loading(path)
+                try {
+                    if (handle != 0L) nativeFreeModel(handle)
+                    handle = 0L
+                    loadedPath = null
 
-                val requested = config.load.nGpuLayers
-                val gpuLayers = probe.effectiveGpuLayers(requested)
-                val useGpu = gpuLayers > 0
-                if (useGpu) probe.beginGpuAttempt()
+                    val requested = config.load.nGpuLayers
+                    val gpuLayers = probe.effectiveGpuLayers(requested)
+                    val useGpu = gpuLayers > 0
+                    if (useGpu) probe.beginGpuAttempt()
 
-                var resultHandle = nativeLoadModel(path, config.load.copy(nGpuLayers = gpuLayers).toJson(prefs.logEnabled))
-                var fellBack = false
-                var warning: String? = null
+                    var resultHandle = nativeLoadModel(
+                        path,
+                        config.load.copy(nGpuLayers = gpuLayers).toJson(prefs.logEnabled)
+                    )
+                    var fellBack = false
+                    var warning: String? = null
 
-                if (resultHandle == 0L && useGpu) {
-                    val err = backendInfo().lastError
-                    probe.markGpuCrash()
-                    fellBack = true
-                    warning = "GPU/Vulkan 加载失败（$err），已自动回退 CPU 并记录崩溃标记"
-                    resultHandle = nativeLoadModel(path, config.load.copy(nGpuLayers = 0).toJson(prefs.logEnabled))
-                }
+                    if (resultHandle == 0L && useGpu) {
+                        val err = backendInfo().lastError
+                        probe.markGpuCrash()
+                        fellBack = true
+                        warning = "GPU/Vulkan 加载失败（$err），已自动回退 CPU 并记录崩溃标记"
+                        resultHandle = nativeLoadModel(
+                            path,
+                            config.load.copy(nGpuLayers = 0).toJson(prefs.logEnabled)
+                        )
+                    }
 
-                if (resultHandle == 0L) {
+                    if (resultHandle == 0L) {
+                        probe.endGpuAttemptSuccess()
+                        val err = backendInfo().lastError.ifBlank { "nativeLoadModel returned 0" }
+                        state.value = EngineState.Error(err)
+                        return@withLock Result.failure(IllegalStateException(err))
+                    }
+
                     probe.endGpuAttemptSuccess()
-                    val err = backendInfo().lastError.ifBlank { "nativeLoadModel returned 0" }
-                    state.value = EngineState.Error(err)
-                    return@withLock Result.failure(IllegalStateException(err))
+                    handle = resultHandle
+                    loadedPath = path
+                    val info = ModelInfo.fromJson(nativeModelInfo(resultHandle))
+                    state.value = EngineState.Loaded(path, info)
+                    Result.success(LoadResult(info, fellBack, warning))
+                } catch (t: Throwable) {
+                    state.value = EngineState.Error(t.message ?: "load failed")
+                    Result.failure(t)
                 }
-
-                probe.endGpuAttemptSuccess()
-                handle = resultHandle
-                loadedPath = path
-                val info = ModelInfo.fromJson(nativeModelInfo(resultHandle))
-                state.value = EngineState.Loaded(path, info)
-                Result.success(LoadResult(info, fellBack, warning))
-            } catch (t: Throwable) {
-                state.value = EngineState.Error(t.message ?: "load failed")
-                Result.failure(t)
             }
         }
 
-    suspend fun unload() = lock.withLock {
-        if (handle != 0L) {
-            nativeStop(handle)
-            nativeFreeModel(handle)
+    suspend fun unload() = withContext(Dispatchers.Default) {
+        lock.withLock {
+            if (handle != 0L) {
+                nativeStop(handle)
+                nativeFreeModel(handle)
+            }
+            handle = 0L
+            loadedPath = null
+            state.value = EngineState.Unloaded
         }
-        handle = 0L
-        loadedPath = null
-        state.value = EngineState.Unloaded
     }
 
     fun getInfo(): ModelInfo {

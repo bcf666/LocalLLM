@@ -30,7 +30,7 @@ include_directories(BEFORE ${CMAKE_CURRENT_SOURCE_DIR}/third_party)
 # arm64-v8a has NEON as an architectural baseline; no x86-specific flags are used.
 add_subdirectory(llama.cpp)
 
-add_library(llama_jni SHARED llama_jni.cpp)
+add_library(llama_jni SHARED llama_jni.cpp vulkan_probe.cpp)
 
 target_include_directories(llama_jni PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/llama.cpp/include

@@ -8,6 +8,7 @@
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -804,9 +805,13 @@ static int androidSdkInt() {
     return std::atoi(prop);
 }
 
+extern "C" bool localllm_vulkan_runtime_supported();
+
 static bool vulkanRuntimeSupported() {
-    static const int sdk = androidSdkInt();
-    return sdk >= 28; // Vulkan 1.1 entry points required by ggml-vulkan
+    // ggml-vulkan b4900 aborts the whole process if the system Vulkan API is
+    // below 1.2 or vkCreateInstance fails. Probe through real Vulkan APIs
+    // first so ggml's Vulkan device enumeration is never reached on such devices.
+    return androidSdkInt() >= 29 && localllm_vulkan_runtime_supported();
 }
 
 // ---------------------------------------------------------------------------
@@ -829,28 +834,35 @@ Java_com_local_llm_engine_LlamaEngine_nativeInit(JNIEnv * env, jclass) {
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_local_llm_engine_LlamaEngine_nativeBackendInfo(JNIEnv * env, jclass) {
     bool cpu = ggml_backend_reg_by_name("CPU") != nullptr;
-    const char * vkRegName =
-#if defined(LOCALLLM_VULKAN) && LOCALLLM_VULKAN
-            "Vulkan";
-#else
-            "";
-#endif
-    ggml_backend_reg_t vkReg = vkRegName[0] ? ggml_backend_reg_by_name(vkRegName) : nullptr;
-    ggml_backend_dev_t gpuDev = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU);
-    bool vulkan = vulkanRuntimeSupported() && vkReg != nullptr &&
-                  gpuDev != nullptr && llama_supports_gpu_offload();
+    bool vulkan = false;
     std::string gpuName;
-    if (gpuDev != nullptr) {
-        const char * desc = ggml_backend_dev_description(gpuDev);
-        if (desc == nullptr || desc[0] == '\0') desc = ggml_backend_dev_name(gpuDev);
-        if (desc != nullptr) gpuName = desc;
+    int maxDevices = 1;
+    try {
+        // GGML_ABORT on unsupported Vulkan drivers is uncatchable from Java.
+        // Only touch ggml's Vulkan device enumeration after the real Vulkan 1.2
+        // instance probe succeeds.
+#if defined(LOCALLLM_VULKAN) && LOCALLLM_VULKAN
+        if (vulkanRuntimeSupported() && ggml_backend_reg_by_name("Vulkan") != nullptr) {
+            ggml_backend_dev_t gpuDev = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU);
+            vulkan = gpuDev != nullptr && llama_supports_gpu_offload();
+            if (gpuDev != nullptr) {
+                const char * desc = ggml_backend_dev_description(gpuDev);
+                if (desc == nullptr || desc[0] == '\0') desc = ggml_backend_dev_name(gpuDev);
+                if (desc != nullptr) gpuName = desc;
+            }
+        }
+#endif
+        maxDevices = llama_max_devices();
+    } catch (...) {
+        vulkan = false;
+        g_lastError = "backend probe failed";
     }
     const char * sysInfo = llama_print_system_info();
     std::string out = "{";
     out += "\"cpu\":" + std::string(cpu ? "true" : "false") + ",";
     out += "\"vulkan\":" + std::string(vulkan ? "true" : "false") + ",";
     out += "\"gpu_name\":\"" + jsonEscape(gpuName) + "\",";
-    out += "\"max_devices\":" + std::to_string(llama_max_devices()) + ",";
+    out += "\"max_devices\":" + std::to_string(maxDevices) + ",";
     out += "\"supports_mmap\":" + std::string(llama_supports_mmap() ? "true" : "false") + ",";
     out += "\"supports_mlock\":" + std::string(llama_supports_mlock() ? "true" : "false") + ",";
     out += "\"last_error\":\"" + jsonEscape(g_lastError) + "\",";
@@ -869,11 +881,32 @@ Java_com_local_llm_engine_LlamaEngine_nativeLoadModel(JNIEnv * env, jclass,
         g_lastError = "empty model path";
         return 0;
     }
+    try {
+    // Reject non-GGUF or unreadable files before llama.cpp reaches an abort path.
+    FILE * fp = std::fopen(cPath.c_str(), "rb");
+    if (fp == nullptr) {
+        g_lastError = "cannot open model file: " + cPath;
+        return 0;
+    }
+    char magic[4] = {};
+    size_t nRead = std::fread(magic, 1, sizeof(magic), fp);
+    std::fclose(fp);
+    if (nRead != sizeof(magic) || std::memcmp(magic, "GGUF", 4) != 0) {
+        g_lastError = "invalid GGUF file header";
+        LOGE("%s", g_lastError.c_str());
+        return 0;
+    }
+
     LoadParams p = LoadParams::fromJson(cParams);
     g_logEnabled.store(p.log_enabled);
     if (p.n_gpu_layers > 0 && !vulkanRuntimeSupported()) {
-        g_lastError = "Vulkan GPU offload requires Android API 28+";
-        return 0;
+        // Do not fail loading: silently fall back to CPU on devices whose
+        // Vulkan driver would trigger GGML_ABORT inside ggml-vulkan.
+        LOGW("Vulkan 1.2 runtime unavailable, forcing n_gpu_layers=0 (CPU)");
+        p.n_gpu_layers = 0;
+    }
+    if (p.main_gpu < 0 || p.main_gpu >= static_cast<int32_t>(llama_max_devices())) {
+        p.main_gpu = 0;
     }
 
     auto session = std::make_shared<Session>();
@@ -938,6 +971,15 @@ Java_com_local_llm_engine_LlamaEngine_nativeLoadModel(JNIEnv * env, jclass,
     }
     LOGI("model loaded handle=%jd", static_cast<intmax_t>(handle));
     return handle;
+    } catch (const std::exception & e) {
+        g_lastError = std::string("native load exception: ") + e.what();
+        LOGE("%s", g_lastError.c_str());
+        return 0;
+    } catch (...) {
+        g_lastError = "native load unknown exception";
+        LOGE("%s", g_lastError.c_str());
+        return 0;
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL

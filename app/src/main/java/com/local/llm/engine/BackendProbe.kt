@@ -73,8 +73,12 @@ class BackendProbe(private val context: Context, private val prefs: AppPrefs) {
         prefs.pendingGpuAttempt = false
     }
 
-    fun effectiveGpuLayers(requested: Int): Int =
-        if (prefs.gpuCrashed) 0 else requested.coerceAtLeast(0)
+    fun effectiveGpuLayers(requested: Int): Int {
+        if (prefs.gpuCrashed || requested <= 0) return 0
+        // ggml-vulkan b4900 aborts on Vulkan < 1.2; only offload after the
+        // real Vulkan 1.2 instance probe has succeeded.
+        return if (probe().vulkan) requested else 0
+    }
 
     fun gpuAvailableForUse(): Boolean = probe().vulkan && !prefs.gpuCrashed
 

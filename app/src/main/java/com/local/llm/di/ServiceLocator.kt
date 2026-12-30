@@ -95,7 +95,9 @@ class AppPrefs(context: Context) {
 
     var gpuCrashed: Boolean
         get() = sp.getBoolean(KEY_GPU_CRASHED, false)
-        set(value) = sp.edit().putBoolean(KEY_GPU_CRASHED, value).apply()
+        // commit() is required: a native GPU abort can happen immediately after
+        // this write, before SharedPreferences.apply() would flush to disk.
+        set(value) { sp.edit().putBoolean(KEY_GPU_CRASHED, value).commit() }
 
     var logEnabled: Boolean
         get() = sp.getBoolean(KEY_LOG, false)
@@ -111,7 +113,7 @@ class AppPrefs(context: Context) {
 
     var pendingGpuAttempt: Boolean
         get() = sp.getBoolean(KEY_PENDING_GPU, false)
-        set(value) = sp.edit().putBoolean(KEY_PENDING_GPU, value).apply()
+        set(value) { sp.edit().putBoolean(KEY_PENDING_GPU, value).commit() }
 
     companion object {
         private const val KEY_SOURCE = "default_source"
