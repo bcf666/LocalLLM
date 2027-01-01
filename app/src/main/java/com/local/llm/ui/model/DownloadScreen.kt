@@ -94,6 +94,7 @@ fun DownloadScreen(
         }
     }
 
+    LaunchedEffect(Unit) { vm.probeSources() }
     LaunchedEffect(ui.importMessage) {
         ui.importMessage?.let { snackbar.showSnackbar(it) }
     }
@@ -262,7 +263,7 @@ private fun RemoteSearchPane(
             LinearProgressIndicator(modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
         }
         LazyColumn(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(6.dp),
             contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp, 8.dp, 0.dp, 8.dp)
         ) {

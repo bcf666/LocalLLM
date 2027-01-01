@@ -3,6 +3,11 @@
 Kotlin + Jetpack Compose (Material3) + MVVM + Room + Coroutines/Flow + llama.cpp (CMake + JNI)。
 模型加载后，对话、历史与参数调整完全离线；仅下载阶段需要网络。
 
+> **v1.0.6 更新**：修复应用内模型搜索 / 文件列表 / 源探测失败的问题。三路远程数据源的
+> OkHttp 阻塞调用此前直接在主线程执行，触发 `NetworkOnMainThreadException`（表现为「搜索失败」、
+> 探测全部不可达）；现全部切至 `Dispatchers.IO` 并补充路径 URL 编码、重复下载任务去重、
+> 打开页面自动探测线路，以及修正搜索列表占满屏幕导致下载队列被挤出的问题。
+
 > **v1.0.5 更新**：修复集成 GPU（Adreno / Mali）被误判为「Vulkan GPU 不可用」的问题。
 > ggml-vulkan 把 Adreno (TM) 825 等移动 GPU 注册为 `GGML_BACKEND_DEVICE_TYPE_IGPU`（而非
 > `GGML_BACKEND_DEVICE_TYPE_GPU`），旧版只查询离散 GPU 导致 `gpu_dev=none` 并把卸载层数锁定为 0；

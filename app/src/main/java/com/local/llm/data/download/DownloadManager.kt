@@ -74,8 +74,14 @@ class DownloadManager(
         source: SourceKind,
         expectedBytes: Long = -1L
     ): String {
-        val id = UUID.randomUUID().toString()
         val safeName = FileUtils.safeFileName(fileName)
+        // Do not start a second writer against the same .part file.
+        val existing = state.value.firstOrNull {
+            it.fileName == safeName && (it.status == DownloadStatus.QUEUED ||
+                it.status == DownloadStatus.WAITING_WIFI || it.status == DownloadStatus.DOWNLOADING)
+        }
+        if (existing != null) return existing.id
+        val id = UUID.randomUUID().toString()
         val dest = File(FileUtils.modelDir(context), safeName)
         val needsWifi = networkMonitor.isCellular && !prefs.allowCellularDownload
         val task = DownloadTask(

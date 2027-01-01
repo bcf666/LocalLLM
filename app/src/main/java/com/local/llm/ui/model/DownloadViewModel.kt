@@ -11,11 +11,13 @@ import com.local.llm.data.download.ProbeResult
 import com.local.llm.data.download.RepoItem
 import com.local.llm.data.download.SourceKind
 import com.local.llm.di.ServiceLocator
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 data class DownloadUiState(
     val query: String = "",
@@ -52,24 +54,36 @@ class DownloadViewModel : ViewModel() {
     fun search(kind: SourceKind, keyword: String? = null) {
         val q = keyword ?: _ui.value.query
         viewModelScope.launch {
+            if (_ui.value.searching) return@launch
             _ui.value = _ui.value.copy(query = q, searching = true, error = null, selectedRepo = null, files = emptyList())
             try {
-                val src = router.resolve(kind)
-                _ui.value = _ui.value.copy(repos = src.search(q), searching = false)
+                val repos = withContext(Dispatchers.IO) {
+                    router.resolve(kind).search(q)
+                }
+                _ui.value = _ui.value.copy(repos = repos, searching = false)
             } catch (t: Throwable) {
-                _ui.value = _ui.value.copy(searching = false, error = "搜索失败：${t.message}")
+                _ui.value = _ui.value.copy(
+                    searching = false,
+                    error = "搜索失败：${t.message ?: t.javaClass.simpleName}"
+                )
             }
         }
     }
 
     fun listFiles(kind: SourceKind, repo: RepoItem) {
         viewModelScope.launch {
+            if (_ui.value.loadingFiles) return@launch
             _ui.value = _ui.value.copy(selectedRepo = repo, loadingFiles = true, error = null, files = emptyList())
             try {
-                val src = router.resolve(kind)
-                _ui.value = _ui.value.copy(files = src.listGgufFiles(repo.id), loadingFiles = false)
+                val files = withContext(Dispatchers.IO) {
+                    router.resolve(kind).listGgufFiles(repo.id)
+                }
+                _ui.value = _ui.value.copy(files = files, loadingFiles = false)
             } catch (t: Throwable) {
-                _ui.value = _ui.value.copy(loadingFiles = false, error = "获取文件列表失败：${t.message}")
+                _ui.value = _ui.value.copy(
+                    loadingFiles = false,
+                    error = "获取文件列表失败：${t.message ?: t.javaClass.simpleName}"
+                )
             }
         }
     }
@@ -85,7 +99,7 @@ class DownloadViewModel : ViewModel() {
 
     fun probeSources() {
         viewModelScope.launch {
-            val results = router.probeAll()
+            val results = withContext(Dispatchers.IO) { router.probeAll() }
             _ui.value = _ui.value.copy(probes = results)
         }
     }
