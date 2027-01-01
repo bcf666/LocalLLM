@@ -79,6 +79,13 @@ fun BackendInfoScreen(onBack: () -> Unit) {
                 InfoRow("GPU 崩溃标记", if (info.gpuCrashed) "已标记（锁定 CPU）" else "无")
                 InfoRow("当前卸载层数", "${currentInfo?.gpuLayers ?: 0}")
             }
+            if (info.vulkanDiag.isNotBlank()) {
+                ParamGroup("Vulkan 探测诊断") {
+                    Text(info.vulkanDiag,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
             if (info.lastError.isNotBlank()) {
                 Card(colors = CardDefaults.cardColors(containerColor = Danger.copy(alpha = 0.14f))) {
                     Text("最近原生错误：${info.lastError}",

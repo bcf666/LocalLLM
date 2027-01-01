@@ -3,6 +3,12 @@
 Kotlin + Jetpack Compose (Material3) + MVVM + Room + Coroutines/Flow + llama.cpp (CMake + JNI)。
 模型加载后，对话、历史与参数调整完全离线；仅下载阶段需要网络。
 
+> **v1.0.4 更新**：修复 Android 新系统（如 MagicOS / Android 16+）上 Vulkan GPU 被误判为不可用的问题。
+> `vulkan_probe.cpp` 改用官方 `vkGetInstanceProcAddr` 动态解析入口（不再只依赖 `dlsym` 导出符号），
+> 并补充设备级 `apiVersion`、`storageBuffer16BitAccess`、`timelineSemaphore`、`bufferDeviceAddress`
+> 校验（Android Vulkan loader 报告的版本可能高于真实 GPU 驱动）；后端信息页新增「Vulkan 探测诊断」，
+> 可直接看到 GPU 不可用的确切原因，仍不满足时安全回退 CPU。
+
 > **v1.0.3 更新**：升级 llama.cpp 至 `b11960`（v0.8.0），支持 LFM3 / LFM2.5 等新架构 GGUF
 > （此前 `b4900` 不认识 LFM3 导致 `llama_model_load_from_file failed`）；JNI 同步适配新版
 > `llama_load_mode`、`flash_attn_type`、`llama_sampler_init_penalties`、`llama_memory_clear` API，
@@ -81,9 +87,11 @@ C++ 头文件（`vulkan.hpp` 等，Apache-2.0 OR MIT），因为 Android NDK 只
 `third_party/SPIRV-Headers/` 与 `third_party/spirv/unified1/spirv.hpp` 则满足 b11960 的
 `find_package(SPIRV-Headers CONFIG REQUIRED)`，无需额外安装 Vulkan SDK。
 
-> 运行时说明：ggml-vulkan 要求系统 Vulkan ≥ 1.2。`vulkan_probe.cpp` 在触及 ggml 的
-> Vulkan 设备枚举前用真实 Vulkan API 探测版本、`vkCreateInstance` 与物理设备，
-> 不满足时自动强制纯 CPU 加载；`llama_jni.cpp` 另通过 `dlopen("libvulkan.so")`
+> 运行时说明：ggml-vulkan 要求 Vulkan 1.2 设备特性。`vulkan_probe.cpp` 在触及 ggml 的
+> Vulkan 设备枚举前，通过 `vkGetInstanceProcAddr` 动态解析真实 Vulkan API，依次探测 loader
+> 版本、`vkCreateInstance`、物理设备及其 `apiVersion` / `storageBuffer16BitAccess` /
+> `timelineSemaphore` / `bufferDeviceAddress`，不满足时自动强制纯 CPU 加载，并把完整诊断
+> 通过 `vulkan_diag` 显示在「后端信息」页；`llama_jni.cpp` 另通过 `dlopen("libvulkan.so")`
 > 动态解析 3 个 Vulkan 1.1 入口点，保证 minSdk 26 可链接。
 
 也可通过环境变量 `LOCALLLM_GLSLC` / `LOCALLLM_VULKAN` 传入。

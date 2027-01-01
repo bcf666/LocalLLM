@@ -801,7 +801,17 @@ void runGeneration(const std::shared_ptr<Session> & session,
 namespace {
 void * resolveVulkanSymbol(const char * name) {
     static void * lib = dlopen("libvulkan.so", RTLD_NOW | RTLD_LOCAL);
-    return lib != nullptr ? dlsym(lib, name) : nullptr;
+    if (lib == nullptr) return nullptr;
+    void * fn = dlsym(lib, name);
+    if (fn == nullptr) {
+        // Android's Vulkan loader exposes 1.1+ core entry points through
+        // vkGetInstanceProcAddr even when they are not exported as symbols.
+        using GetProcAddr = void * (*)(void *, const char *);
+        auto gpa = reinterpret_cast<GetProcAddr>(dlsym(lib, "vkGetInstanceProcAddr"));
+        if (gpa != nullptr) fn = gpa(nullptr, name);
+    }
+    if (fn == nullptr) LOGW("Vulkan entry point missing: %s", name);
+    return fn;
 }
 } // namespace
 
@@ -834,10 +844,11 @@ static int androidSdkInt() {
 }
 
 extern "C" bool localllm_vulkan_runtime_supported();
+extern "C" const char * localllm_vulkan_diag();
 
 static bool vulkanRuntimeSupported() {
-    // ggml-vulkan b4900 aborts the whole process if the system Vulkan API is
-    // below 1.2 or vkCreateInstance fails. Probe through real Vulkan APIs
+    // ggml-vulkan b11960 throws vk::SystemError / GGML_ABORT when the Vulkan
+    // runtime or device lacks 1.2 capabilities. Probe through real Vulkan APIs
     // first so ggml's Vulkan device enumeration is never reached on such devices.
     return androidSdkInt() >= 29 && localllm_vulkan_runtime_supported();
 }
@@ -865,25 +876,37 @@ Java_com_local_llm_engine_LlamaEngine_nativeBackendInfo(JNIEnv * env, jclass) {
     bool vulkan = false;
     std::string gpuName;
     int maxDevices = 1;
+    std::string diag = localllm_vulkan_diag() != nullptr ? localllm_vulkan_diag() : "";
     try {
         // GGML_ABORT on unsupported Vulkan drivers is uncatchable from Java.
         // Only touch ggml's Vulkan device enumeration after the real Vulkan 1.2
-        // instance probe succeeds.
+        // runtime + device capability probe succeeds.
 #if defined(LOCALLLM_VULKAN) && LOCALLLM_VULKAN
-        if (vulkanRuntimeSupported() && ggml_backend_reg_by_name("Vulkan") != nullptr) {
+        diag += "; sdk=" + std::to_string(androidSdkInt());
+        bool runtimeOk = vulkanRuntimeSupported();
+        diag += "; runtime=" + std::string(runtimeOk ? "ok" : "no");
+        bool regOk = runtimeOk && ggml_backend_reg_by_name("Vulkan") != nullptr;
+        diag += "; ggml_reg=" + std::string(regOk ? "ok" : "no");
+        if (regOk) {
             ggml_backend_dev_t gpuDev = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU);
-            vulkan = gpuDev != nullptr && llama_supports_gpu_offload();
+            bool offload = llama_supports_gpu_offload();
+            diag += "; gpu_dev=" + std::string(gpuDev != nullptr ? "ok" : "none") +
+                    "; offload=" + std::string(offload ? "ok" : "no");
+            vulkan = gpuDev != nullptr && offload;
             if (gpuDev != nullptr) {
                 const char * desc = ggml_backend_dev_description(gpuDev);
                 if (desc == nullptr || desc[0] == '\0') desc = ggml_backend_dev_name(gpuDev);
                 if (desc != nullptr) gpuName = desc;
             }
         }
+#else
+        diag += "; built without Vulkan";
 #endif
         maxDevices = llama_max_devices();
     } catch (...) {
         vulkan = false;
         g_lastError = "backend probe failed";
+        diag += "; exception";
     }
     const char * sysInfo = llama_print_system_info();
     std::string out = "{";
@@ -894,6 +917,7 @@ Java_com_local_llm_engine_LlamaEngine_nativeBackendInfo(JNIEnv * env, jclass) {
     out += "\"supports_mmap\":" + std::string(llama_supports_mmap() ? "true" : "false") + ",";
     out += "\"supports_mlock\":" + std::string(llama_supports_mlock() ? "true" : "false") + ",";
     out += "\"last_error\":\"" + jsonEscape(g_lastError) + "\",";
+    out += "\"vulkan_diag\":\"" + jsonEscape(diag) + "\",";
     out += "\"system_info\":\"" + jsonEscape(sysInfo ? sysInfo : "") + "\"";
     out += "}";
     return stdToJstring(env, out);

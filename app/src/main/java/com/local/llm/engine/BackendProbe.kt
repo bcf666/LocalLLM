@@ -12,6 +12,7 @@ data class BackendInfo(
     val supportsMmap: Boolean = false,
     val supportsMlock: Boolean = false,
     val lastError: String = "",
+    val vulkanDiag: String = "",
     val systemInfo: String = "",
     val gpuCrashed: Boolean = false
 ) {
@@ -26,6 +27,7 @@ data class BackendInfo(
                 supportsMmap = o.optBoolean("supports_mmap", false),
                 supportsMlock = o.optBoolean("supports_mlock", false),
                 lastError = o.optString("last_error", ""),
+                vulkanDiag = o.optString("vulkan_diag", ""),
                 systemInfo = o.optString("system_info", ""),
                 gpuCrashed = crashed
             )
@@ -75,8 +77,8 @@ class BackendProbe(private val context: Context, private val prefs: AppPrefs) {
 
     fun effectiveGpuLayers(requested: Int): Int {
         if (prefs.gpuCrashed || requested <= 0) return 0
-        // ggml-vulkan b4900 aborts on Vulkan < 1.2; only offload after the
-        // real Vulkan 1.2 instance probe has succeeded.
+        // ggml-vulkan b11960 requires a Vulkan 1.2-capable GPU device; only
+        // offload after the real Vulkan runtime + device probe has succeeded.
         return if (probe().vulkan) requested else 0
     }
 
