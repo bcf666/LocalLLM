@@ -3,6 +3,18 @@
 Kotlin + Jetpack Compose (Material3) + MVVM + Room + Coroutines/Flow + llama.cpp (CMake + JNI)。
 模型加载后，对话、历史与参数调整完全离线；仅下载阶段需要网络。
 
+> **v1.2.1 更新（修复本地 API 服务无法启动）**
+> - 修复服务启动必现失败：`LocalServerService.onStartCommand` 运行在主线程，`ServerSocket.bind()` /
+>   `InetAddress.getByName()` 会触发 `NetworkOnMainThreadException`（被捕获后表现为「启动失败」，
+>   服务随即自行停止）。现在端口绑定移到 `LocalApiServer` 的单线程后台执行器，绑定地址改用
+>   `InetSocketAddress(port)` 通配地址，不再经过任何域名解析。
+> - 前台服务改为 `specialUse`（Android 14+，避免 `dataSync` 的 6 小时/天限制），旧系统仍用 `dataSync`；
+>   若系统拒绝前台启动，监听仍留在应用进程内运行，不再连带关闭服务。
+> - 局域网地址枚举改到 IO 线程（此前在 Compose 组合阶段于主线程执行，会被系统拦截导致地址列表为空，
+>   页面只显示 `127.0.0.1`，电脑自然连不上）；启动状态新增 `starting`。
+> - 服务页新增 **「本机自检（GET /health）」** 按钮，直接回显 HTTP 状态码与响应体，一眼区分
+>   「服务没起来」还是「局域网不可达」；补充 `POST_NOTIFICATIONS` 与 `FOREGROUND_SERVICE_SPECIAL_USE` 权限声明。
+
 > **v1.2.0 更新（本地 API 服务 / Server 功能）**
 > - 新增 **本地 OpenAI 兼容 HTTP 服务**：在「设置 → 本地 API 服务」一键开启，同一 Wi-Fi 下的
 >   电脑 / 其他设备可通过 `http://<手机IP>:<端口>/v1` 调用手机上已加载的模型。

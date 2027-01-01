@@ -7,11 +7,13 @@ import org.json.JSONObject
 import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.util.Collections
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 data class ServerStatus(
     val running: Boolean = false,
+    val starting: Boolean = false,
     val port: Int = 8081,
     val error: String? = null,
     val startedAt: Long = 0L,
@@ -49,12 +51,48 @@ object LocalApiServer {
     private val logSeq = AtomicLong(0)
     private val active = AtomicInteger(0)
 
+    /** Bumped on every start/stop request so queued binds from a stale request are skipped. */
+    private val epoch = AtomicLong(0)
+
+    /** Single background worker: socket bind/close must never run on the caller thread. */
+    private val binder = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "localllm-server-bind").apply { isDaemon = true }
+    }
+
     val isRunning: Boolean get() = _status.value.running
 
-    @Synchronized
+    /**
+     * Requests the listener to start. Safe to call from the main thread: the
+     * actual bind happens on a background thread because Android throws
+     * NetworkOnMainThreadException for socket / resolver calls on the UI thread.
+     */
     fun start(port: Int) {
         val p = port.coerceIn(1024, 65535)
         if (_status.value.running && _status.value.port == p && server != null) return
+        _status.value = _status.value.copy(running = false, starting = true, port = p, error = null)
+        val token = epoch.incrementAndGet()
+        binder.execute {
+            if (epoch.get() == token) {
+                runCatching { startBlocking(p) }.onFailure { t ->
+                    _status.value = ServerStatus(
+                        running = false,
+                        starting = false,
+                        port = p,
+                        error = "启动失败：${t.javaClass.simpleName}: ${t.message ?: "unknown"}"
+                    )
+                }
+            }
+        }
+    }
+
+    /** Blocking bind. Must be called from a background thread. */
+    @Synchronized
+    fun startBlocking(port: Int) {
+        val p = port.coerceIn(1024, 65535)
+        if (_status.value.running && _status.value.port == p && server != null) {
+            _status.value = _status.value.copy(starting = false)
+            return
+        }
         stopLocked()
         active.set(0)
         try {
@@ -63,6 +101,7 @@ object LocalApiServer {
             server = s
             _status.value = ServerStatus(
                 running = true,
+                starting = false,
                 port = p,
                 error = null,
                 startedAt = System.currentTimeMillis(),
@@ -72,6 +111,7 @@ object LocalApiServer {
             server = null
             _status.value = ServerStatus(
                 running = false,
+                starting = false,
                 port = p,
                 error = describeBindError(p, t)
             )
@@ -80,8 +120,10 @@ object LocalApiServer {
 
     @Synchronized
     fun stop() {
+        epoch.incrementAndGet()
         stopLocked()
-        _status.value = ServerStatus(running = false, port = _status.value.port, error = null)
+        active.set(0)
+        _status.value = ServerStatus(running = false, starting = false, port = _status.value.port, error = null)
     }
 
     fun clearLogs() {

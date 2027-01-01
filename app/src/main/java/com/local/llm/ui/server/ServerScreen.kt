@@ -46,6 +46,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -78,8 +79,12 @@ import com.local.llm.ui.theme.Danger
 import com.local.llm.ui.theme.Success
 import com.local.llm.ui.theme.Warning
 import com.local.llm.util.Formatter
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -95,9 +100,18 @@ fun ServerScreen(onBack: () -> Unit) {
     val clipboard = LocalClipboardManager.current
 
     var portText by remember { mutableStateOf(prefs.serverPort.toString()) }
+    var selfTest by remember { mutableStateOf<SelfTestResult?>(null) }
     val loadedModel = (engineState as? EngineState.Loaded)?.let { File(it.path).name }
-    val lanIps = remember(status.running, status.port) { LocalApiServer.lanAddresses() }
     val port = status.port
+    // NetworkInterface enumeration touches the network stack, which throws
+    // NetworkOnMainThreadException on the UI thread -> always resolve on IO.
+    val lanIps by produceState(initialValue = emptyList<String>(), status.running, status.port) {
+        value = if (status.running) {
+            withContext(Dispatchers.IO) { runCatching { LocalApiServer.lanAddresses() }.getOrDefault(emptyList()) }
+        } else {
+            emptyList()
+        }
+    }
     val localUrl = "http://127.0.0.1:$port/v1"
     val lanUrls = lanIps.map { "http://$it:$port/v1" }
     val primaryHost = lanIps.firstOrNull() ?: "127.0.0.1"
@@ -115,12 +129,30 @@ fun ServerScreen(onBack: () -> Unit) {
 
     fun startServer(p: Int) {
         prefs.serverPort = p
+        selfTest = null
+        // Start the HTTP listener first (bind runs on LocalApiServer's background
+        // thread) so the API works even if the foreground service is refused.
+        LocalApiServer.start(p)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
             runCatching { notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS) }
         }
-        LocalServerService.start(context, p)
+        runCatching { LocalServerService.start(context, p) }
+            .onFailure { t ->
+                scope.launch {
+                    snackbar.showSnackbar("前台保活服务启动失败：${t.javaClass.simpleName}，已改为应用内运行")
+                }
+            }
+    }
+
+    fun runSelfTest() {
+        scope.launch {
+            selfTest = SelfTestResult(false, "检测中…")
+            val r = withContext(Dispatchers.IO) { selfTestHealth(port) }
+            selfTest = r
+            snackbar.showSnackbar(r.message)
+        }
     }
 
     Scaffold(
@@ -148,19 +180,22 @@ fun ServerScreen(onBack: () -> Unit) {
         ) {
             StatusCard(
                 running = status.running,
+                starting = status.starting,
                 port = port,
                 activeRequests = status.activeRequests,
                 error = status.error,
                 localUrl = localUrl,
                 lanUrls = lanUrls,
-                onCopy = { text, label -> copy(text, label) }
+                selfTest = selfTest,
+                onCopy = { text, label -> copy(text, label) },
+                onSelfTest = { runSelfTest() }
             )
 
             ParamGroup("服务开关") {
                 SwitchRow(
                     title = "启用本地 API 服务",
-                    description = "开启前台服务保持后台运行，关闭后立即停止监听",
-                    checked = status.running,
+                    description = "开启后由前台服务保持后台运行，关闭后立即停止监听",
+                    checked = status.running || status.starting,
                     timing = EffectTiming.IMMEDIATE
                 ) { enabled ->
                     if (enabled) {
@@ -171,7 +206,9 @@ fun ServerScreen(onBack: () -> Unit) {
                             startServer(p)
                         }
                     } else {
+                        selfTest = null
                         LocalServerService.stop(context)
+                        LocalApiServer.stop()
                     }
                 }
                 Spacer(Modifier.height(6.dp))
@@ -288,14 +325,21 @@ fun ServerScreen(onBack: () -> Unit) {
 @Composable
 private fun StatusCard(
     running: Boolean,
+    starting: Boolean,
     port: Int,
     activeRequests: Int,
     error: String?,
     localUrl: String,
     lanUrls: List<String>,
-    onCopy: (String, String) -> Unit
+    selfTest: SelfTestResult?,
+    onCopy: (String, String) -> Unit,
+    onSelfTest: () -> Unit
 ) {
-    val accent = if (running) Success else MaterialTheme.colorScheme.onSurfaceVariant
+    val accent = when {
+        running -> Success
+        starting -> Warning
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
@@ -311,7 +355,11 @@ private fun StatusCard(
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    if (running) "服务运行中" else "服务已停止",
+                    when {
+                        running -> "服务运行中"
+                        starting -> "正在启动…"
+                        else -> "服务已停止"
+                    },
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold
                 )
@@ -350,6 +398,29 @@ private fun StatusCard(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+            }
+            if (running) {
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = onSelfTest,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp)
+                ) { Text("本机自检（GET /health）") }
+            }
+            if (selfTest != null) {
+                Spacer(Modifier.height(6.dp))
+                val color = if (selfTest.ok) Success else Danger
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = color.copy(alpha = 0.14f)
+                ) {
+                    Text(
+                        selfTest.message,
+                        color = color,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
+                }
             }
             if (!error.isNullOrBlank()) {
                 Spacer(Modifier.height(8.dp))
@@ -484,3 +555,31 @@ private fun curlExample(host: String, port: Int): String =
         "    \"messages\": [{\"role\": \"user\", \"content\": \"你好，介绍一下你自己\"}],\n" +
         "    \"stream\": true\n" +
         "  }'"
+
+/** 应用内自检结果：直接说明 HTTP 层是否可用。 */
+private data class SelfTestResult(val ok: Boolean, val message: String)
+
+/** 通过回环地址请求 /health，验证监听与响应是否正常（必须在 IO 线程调用）。 */
+private fun selfTestHealth(port: Int): SelfTestResult {
+    var conn: HttpURLConnection? = null
+    return try {
+        conn = (URL("http://127.0.0.1:$port/health").openConnection() as HttpURLConnection).apply {
+            connectTimeout = 4000
+            readTimeout = 4000
+            requestMethod = "GET"
+        }
+        val code = conn.responseCode
+        val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+        val body = stream?.bufferedReader()?.use { it.readText() } ?: ""
+        val snippet = body.replace('\n', ' ').take(160)
+        if (code == 200) {
+            SelfTestResult(true, "自检通过：HTTP $code $snippet")
+        } else {
+            SelfTestResult(false, "自检失败：HTTP $code $snippet")
+        }
+    } catch (t: Throwable) {
+        SelfTestResult(false, "自检失败：${t.javaClass.simpleName}: ${t.message ?: "无法连接 127.0.0.1:$port"}")
+    } finally {
+        runCatching { conn?.disconnect() }
+    }
+}

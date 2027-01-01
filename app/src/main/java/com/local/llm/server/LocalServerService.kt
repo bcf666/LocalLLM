@@ -19,16 +19,24 @@ import com.local.llm.di.ServiceLocator
 /**
  * Foreground service that keeps the process (and the loaded model) alive while
  * the local OpenAI-compatible API is enabled.
+ *
+ * The service is best-effort: if the OS refuses the foreground start (some
+ * Android 15+/OEM builds restrict specific FGS types), the HTTP listener is
+ * still started in-process so the API works while the app stays alive.
  */
 class LocalServerService : Service() {
 
+    /** Only tear down the listener when the stop was intentional. */
+    private var stopServerOnDestroy = true
+
     override fun onCreate() {
         super.onCreate()
-        ensureChannel()
+        runCatching { ensureChannel() }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
+            stopServerOnDestroy = true
             LocalApiServer.stop()
             stopForegroundCompat()
             stopSelf()
@@ -40,20 +48,32 @@ class LocalServerService : Service() {
         val port = if (requested in 1024..65535) requested else prefs.serverPort
         prefs.serverPort = port
 
-        startForegroundCompat(port)
+        stopServerOnDestroy = true
+
+        val foreground = try {
+            startForegroundCompat(port)
+            true
+        } catch (t: Throwable) {
+            // ForegroundServiceStartNotAllowedException / SecurityException on
+            // newer Android builds: fall through and serve without the FGS.
+            false
+        }
+
+        // Non-blocking: LocalApiServer binds the socket on its own background thread.
         LocalApiServer.start(port)
-        if (!LocalApiServer.isRunning) {
-            // Bind failed (e.g. port in use): keep the error in ServerStatus for the
-            // UI and release the foreground notification.
-            stopForegroundCompat()
+
+        if (!foreground) {
+            // Cannot hold a foreground slot: release the service but keep serving
+            // for as long as the app process is alive.
+            stopServerOnDestroy = false
+            runCatching { stopForegroundCompat() }
             stopSelf()
         }
         return START_NOT_STICKY
     }
 
     override fun onDestroy() {
-        // Keep a bind error visible for the UI when the service stops itself.
-        if (LocalApiServer.isRunning) LocalApiServer.stop()
+        if (stopServerOnDestroy && LocalApiServer.isRunning) LocalApiServer.stop()
         super.onDestroy()
     }
 
@@ -61,7 +81,11 @@ class LocalServerService : Service() {
 
     private fun startForegroundCompat(port: Int) {
         val notification = buildNotification(port)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            // specialUse has no 6h/day cap (dataSync does on Android 15+) and is
+            // the right category for a long-running local HTTP server.
+            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
         } else {
             startForeground(NOTIFICATION_ID, notification)

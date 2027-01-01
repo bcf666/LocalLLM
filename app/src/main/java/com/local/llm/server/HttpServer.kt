@@ -6,7 +6,6 @@ import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
-import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -59,7 +58,10 @@ class SimpleHttpServer(
         try {
             val socket = ServerSocket()
             socket.reuseAddress = true
-            socket.bind(InetSocketAddress(InetAddress.getByName("0.0.0.0"), port), 64)
+            // Bind the wildcard address directly. Using InetAddress.getByName("0.0.0.0")
+            // here would go through the platform resolver / BlockGuard and throw
+            // NetworkOnMainThreadException whenever the caller is on the main thread.
+            socket.bind(InetSocketAddress(port), 64)
             serverSocket = socket
             val executor = Executors.newCachedThreadPool { r ->
                 Thread(r, "localllm-http").apply { isDaemon = true }
@@ -88,7 +90,7 @@ class SimpleHttpServer(
             serverSocket = null
             pool?.shutdownNow()
             pool = null
-            throw if (t is IOException) t else IOException(t.message ?: "bind failed")
+            throw if (t is IOException) t else IOException("${t.javaClass.simpleName}: ${t.message ?: "bind failed"}")
         }
     }
 
