@@ -888,9 +888,17 @@ Java_com_local_llm_engine_LlamaEngine_nativeBackendInfo(JNIEnv * env, jclass) {
         bool regOk = runtimeOk && ggml_backend_reg_by_name("Vulkan") != nullptr;
         diag += "; ggml_reg=" + std::string(regOk ? "ok" : "no");
         if (regOk) {
+            // Adreno / Mali are integrated GPUs: ggml-vulkan reports them as
+            // GGML_BACKEND_DEVICE_TYPE_IGPU, not GGML_BACKEND_DEVICE_TYPE_GPU.
+            // Mirror llama_supports_gpu_offload() and accept both types.
             ggml_backend_dev_t gpuDev = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU);
+            const char * devKind = "gpu";
+            if (gpuDev == nullptr) {
+                gpuDev = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_IGPU);
+                devKind = "igpu";
+            }
             bool offload = llama_supports_gpu_offload();
-            diag += "; gpu_dev=" + std::string(gpuDev != nullptr ? "ok" : "none") +
+            diag += "; gpu_dev=" + std::string(gpuDev != nullptr ? devKind : "none") +
                     "; offload=" + std::string(offload ? "ok" : "no");
             vulkan = gpuDev != nullptr && offload;
             if (gpuDev != nullptr) {

@@ -8,7 +8,7 @@ data class LoadParams(
     val nCtx: Int = 4096,
     val nThreads: Int = 4,
     val nThreadsBatch: Int = 4,
-    val nGpuLayers: Int = 0,
+    val nGpuLayers: Int = 99,
     val nBatch: Int = 512,
     val nUbatch: Int = 512,
     val flashAttn: Boolean = false,

@@ -3,6 +3,12 @@
 Kotlin + Jetpack Compose (Material3) + MVVM + Room + Coroutines/Flow + llama.cpp (CMake + JNI)。
 模型加载后，对话、历史与参数调整完全离线；仅下载阶段需要网络。
 
+> **v1.0.5 更新**：修复集成 GPU（Adreno / Mali）被误判为「Vulkan GPU 不可用」的问题。
+> ggml-vulkan 把 Adreno (TM) 825 等移动 GPU 注册为 `GGML_BACKEND_DEVICE_TYPE_IGPU`（而非
+> `GGML_BACKEND_DEVICE_TYPE_GPU`），旧版只查询离散 GPU 导致 `gpu_dev=none` 并把卸载层数锁定为 0；
+> 现与 `llama_supports_gpu_offload()` 保持一致，同时接受 GPU / IGPU 两类设备，并将默认
+> `n_gpu_layers` 设为 99（GPU 不可用时仍自动归零回退 CPU）。
+
 > **v1.0.4 更新**：修复 Android 新系统（如 MagicOS / Android 16+）上 Vulkan GPU 被误判为不可用的问题。
 > `vulkan_probe.cpp` 改用官方 `vkGetInstanceProcAddr` 动态解析入口（不再只依赖 `dlsym` 导出符号），
 > 并补充设备级 `apiVersion`、`storageBuffer16BitAccess`、`timelineSemaphore`、`bufferDeviceAddress`
