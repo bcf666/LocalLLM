@@ -4,7 +4,9 @@ import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -16,6 +18,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Download
@@ -24,6 +27,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -31,6 +35,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Tab
@@ -38,6 +43,7 @@ import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -103,8 +109,12 @@ fun DownloadScreen(
     }
 
     Scaffold(
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.background
+                ),
                 title = { Text("下载 / 导入模型") },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
@@ -121,7 +131,10 @@ fun DownloadScreen(
         snackbarHost = { SnackbarHost(snackbar) }
     ) { padding ->
         Column(modifier = Modifier.fillMaxSize().padding(padding)) {
-            TabRow(selectedTabIndex = tab) {
+            TabRow(
+                selectedTabIndex = tab,
+                containerColor = MaterialTheme.colorScheme.background
+            ) {
                 Tab(selected = tab == 0, onClick = { tab = 0 }) { Text("HuggingFace") }
                 Tab(selected = tab == 1, onClick = { tab = 1 }) { Text("魔搭") }
                 Tab(selected = tab == 2, onClick = { tab = 2 }) { Text("本地导入") }
@@ -129,15 +142,23 @@ fun DownloadScreen(
 
             if (ui.probes.isNotEmpty()) {
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     ui.probes.forEach { p ->
-                        Text(
-                            "${p.source.label} ${if (p.reachable) "${p.latencyMs}ms" else "不可达"}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (p.reachable) Success else Warning
-                        )
+                        val c = if (p.reachable) Success else Warning
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = c.copy(alpha = 0.14f)
+                        ) {
+                            Text(
+                                "${p.source.label}  ${if (p.reachable) "${p.latencyMs}ms" else "不可达"}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = c,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -148,9 +169,18 @@ fun DownloadScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text("线路：", style = MaterialTheme.typography.bodySmall)
-                    FilterChip("直连", !hfMirror) { hfMirror = false }
-                    Spacer(Modifier.width(8.dp))
-                    FilterChip("hf-mirror 镜像", hfMirror) { hfMirror = true }
+                    Spacer(Modifier.width(6.dp))
+                    FilterChip(
+                        selected = !hfMirror,
+                        onClick = { hfMirror = false },
+                        label = { Text("直连") }
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    FilterChip(
+                        selected = hfMirror,
+                        onClick = { hfMirror = true },
+                        label = { Text("hf-mirror 镜像") }
+                    )
                 }
                 RemoteSearchPane(
                     ui = ui,
@@ -188,9 +218,11 @@ fun DownloadScreen(
             }
 
             // Bottom download queue
-            Card(
+            Surface(
                 modifier = Modifier.fillMaxWidth().padding(8.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
             ) {
                 Column(Modifier.fillMaxWidth().padding(12.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -233,12 +265,6 @@ fun DownloadScreen(
 }
 
 @Composable
-private fun FilterChip(label: String, selected: Boolean, onClick: () -> Unit) {
-    if (selected) Button(onClick = onClick) { Text(label) }
-    else OutlinedButton(onClick = onClick) { Text(label) }
-}
-
-@Composable
 private fun RemoteSearchPane(
     ui: DownloadUiState,
     onQueryChange: (String) -> Unit,
@@ -252,12 +278,13 @@ private fun RemoteSearchPane(
             OutlinedTextField(
                 value = ui.query,
                 onValueChange = onQueryChange,
-                label = { Text("搜索 GGUF 模型，如 Qwen2.5-0.5B-Instruct-GGUF") },
+                placeholder = { Text("搜索 GGUF 模型，如 Qwen2.5-0.5B-Instruct-GGUF") },
                 singleLine = true,
+                shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.weight(1f)
             )
             Spacer(Modifier.width(8.dp))
-            Button(onClick = onSearch) { Text("搜索") }
+            Button(onClick = onSearch, shape = RoundedCornerShape(14.dp)) { Text("搜索") }
         }
         if (ui.searching || ui.loadingFiles) {
             LinearProgressIndicator(modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
@@ -269,20 +296,23 @@ private fun RemoteSearchPane(
         ) {
             if (ui.selectedRepo == null) {
                 items(ui.repos, key = { it.id }) { repo ->
-                    Card(
+                    Surface(
                         modifier = Modifier.fillMaxWidth().clickable { onSelectRepo(repo) },
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                     ) {
                         Column(Modifier.fillMaxWidth().padding(10.dp)) {
                             Text(repo.id, fontWeight = FontWeight.SemiBold,
-                                style = MaterialTheme.typography.bodyMedium)
+                                style = MaterialTheme.typography.titleSmall)
                             Text(repo.description.take(100),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 2)
+                            Spacer(Modifier.height(4.dp))
                             Text("下载量 ${repo.downloads}",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                color = MaterialTheme.colorScheme.primary)
                         }
                     }
                 }
@@ -296,9 +326,11 @@ private fun RemoteSearchPane(
                     }
                 }
                 items(ui.files, key = { it.path }) { file ->
-                    Card(
+                    Surface(
                         modifier = Modifier.fillMaxWidth(),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(10.dp),

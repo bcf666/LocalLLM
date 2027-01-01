@@ -3,6 +3,20 @@
 Kotlin + Jetpack Compose (Material3) + MVVM + Room + Coroutines/Flow + llama.cpp (CMake + JNI)。
 模型加载后，对话、历史与参数调整完全离线；仅下载阶段需要网络。
 
+> **v1.1.0 更新（界面重设计 + 两个新功能）**
+> - **全新应用图标**：深靛蓝渐变底 + 倾斜渐变轨道环 + 发光四角星核心，自适应矢量包含
+>   `monochrome` 单色层（Android 13+ 主题图标），并以高分辨率渲染全部密度 PNG。
+> - **全新对话界面**：抽屉式会话列表、品牌顶栏与上下文占用条、渐变用户气泡、
+>   折叠式「思考过程」区块（自动识别 `` / `[think]` / `<thinking>`）、
+>   Markdown-lite 渲染（代码块 + 复制、加粗、行内代码、标题）、空状态引导与快捷提问、
+>   圆角输入区与停止按钮。
+> - **输出速度**：生成时实时显示 `tok/s`、已生成 token 数，结束后保留「上次输出速度 / 首字延迟」，
+>   每条回答底部附带本次速度、token 数与首 token 耗时。
+> - **思考强度**：支持 关闭 / 低 / 中 / 高 四档，可在对话页工具栏一键切换或在参数页设置，
+>   以系统指令注入提示词，下一次生成立即生效并持久化。
+> - **整体 UI 优化**：新的深蓝紫 / 青色主题与 Material3 色彩系统、模型页渐变 Hero 卡片与
+>   统计信息、统一圆角卡片与描边、底部导航重绘、解析与输出 / 参数 / 设置页视觉统一。
+
 > **v1.0.6 更新**：修复应用内模型搜索 / 文件列表 / 源探测失败的问题。三路远程数据源的
 > OkHttp 阻塞调用此前直接在主线程执行，触发 `NetworkOnMainThreadException`（表现为「搜索失败」、
 > 探测全部不可达）；现全部切至 `Dispatchers.IO` 并补充路径 URL 编码、重复下载任务去重、
@@ -177,7 +191,8 @@ GitHub Releases 中已提供预编译的 `app-debug.apk`，可直接安装体验
 ## 5. 图标与诊断
 
 - 应用图标：`app/src/main/res/mipmap-anydpi-v26/ic_launcher*.xml`（自适应矢量图标，
-  前景 `drawable/ic_launcher_foreground.xml`、背景 `drawable/ic_launcher_background.xml`），
-  另附 `mipmap-mdpi` ～ `mipmap-xxxhdpi` 的全尺寸及圆形 PNG 兜底。
+  前景 `drawable/ic_launcher_foreground.xml`、背景 `drawable/ic_launcher_background.xml`、
+  单色层 `drawable/ic_launcher_monochrome.xml`），另附 `mipmap-mdpi` ～ `mipmap-xxxhdpi`
+  的全尺寸及圆形 PNG 兜底。
 - 崩溃诊断：`App.kt` 安装 `CrashHandler`，未捕获异常（含原生崩溃前的 Java 栈）写入
   `filesDir/crash-last.log`，可在「设置 → 查看最近崩溃日志」中查看与清空。

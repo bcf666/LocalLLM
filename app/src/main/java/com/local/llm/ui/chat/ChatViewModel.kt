@@ -1,9 +1,9 @@
 package com.local.llm.ui.chat
 
+import android.os.SystemClock
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
-import com.local.llm.data.entity.ConversationEntity
 import com.local.llm.data.entity.MessageEntity
 import com.local.llm.di.ServiceLocator
 import com.local.llm.engine.ChatMessage
@@ -11,6 +11,7 @@ import com.local.llm.engine.GenerationEvent
 import com.local.llm.engine.LlamaEngine
 import com.local.llm.engine.RuntimeParams
 import com.local.llm.engine.SamplingParams
+import com.local.llm.engine.ThinkingLevel
 import com.local.llm.util.Formatter
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -24,6 +25,15 @@ import kotlinx.coroutines.launch
 sealed interface ChatEvent {
     data class Toast(val text: String) : ChatEvent
 }
+
+/** 一次生成的实时性能指标（输出速度）。 */
+data class GenerationStats(
+    val active: Boolean = false,
+    val tokenCount: Int = 0,
+    val elapsedMs: Long = 0L,
+    val firstTokenMs: Long = 0L,
+    val speed: Float = 0f
+)
 
 class ChatViewModel : ViewModel() {
 
@@ -41,6 +51,16 @@ class ChatViewModel : ViewModel() {
 
     private val _partialText = MutableStateFlow("")
     val partialText = _partialText.asStateFlow()
+
+    private val _liveStats = MutableStateFlow(GenerationStats())
+    val liveStats = _liveStats.asStateFlow()
+
+    private val _lastStats = MutableStateFlow<GenerationStats?>(null)
+    val lastStats = _lastStats.asStateFlow()
+
+    /** 最近一次生成对应的助手消息 id，用于在气泡底部展示本次输出速度。 */
+    private val _statsMessageId = MutableStateFlow<Long?>(null)
+    val statsMessageId = _statsMessageId.asStateFlow()
 
     private val _error = MutableStateFlow<String?>(null)
     val error = _error.asStateFlow()
@@ -66,10 +86,13 @@ class ChatViewModel : ViewModel() {
     }
 
     fun selectConversation(id: String?) {
+        if (id == _activeId.value && id != null) return
         messageCollector?.cancel()
         _activeId.value = id
         _partialText.value = ""
         _error.value = null
+        _liveStats.value = GenerationStats()
+        _statsMessageId.value = null
         if (id == null) {
             _messages.value = emptyList()
             return
@@ -95,7 +118,10 @@ class ChatViewModel : ViewModel() {
 
     fun deleteConversation(id: String) {
         viewModelScope.launch {
-            if (_activeId.value == id) stop()
+            if (_activeId.value == id) {
+                _partialText.value = ""
+                stop()
+            }
             ServiceLocator.chat().deleteConversation(id)
             selectConversation(null)
             _events.emit(ChatEvent.Toast("已删除对话"))
@@ -106,11 +132,40 @@ class ChatViewModel : ViewModel() {
         viewModelScope.launch { ServiceLocator.chat().deleteMessage(message) }
     }
 
+    fun clearMessages() {
+        val id = _activeId.value ?: return
+        if (_isGenerating.value) stop()
+        viewModelScope.launch {
+            val list = ServiceLocator.chat().getMessages(id)
+            list.forEach { ServiceLocator.chat().deleteMessage(it) }
+            _partialText.value = ""
+            _events.emit(ChatEvent.Toast("已清空当前对话"))
+        }
+    }
+
     fun stop() {
         LlamaEngine.stop()
         genJob?.cancel()
         genJob = null
         _isGenerating.value = false
+        // 手动停止时把已生成的内容落库，避免气泡消失后内容丢失。
+        val text = _partialText.value
+        val convId = _activeId.value
+        if (text.isNotBlank() && convId != null) {
+            _partialText.value = ""
+            val stats = _liveStats.value.copy(active = false)
+            _liveStats.value = stats
+            _lastStats.value = stats
+            viewModelScope.launch {
+                val entity = ServiceLocator.chat().insertMessage(
+                    conversationId = convId,
+                    role = "assistant",
+                    content = text,
+                    tokenEstimate = Formatter.estimateTokens(text)
+                )
+                _statsMessageId.value = entity.id
+            }
+        }
     }
 
     fun send(text: String) {
@@ -147,49 +202,82 @@ class ChatViewModel : ViewModel() {
 
     private suspend fun runGeneration(conversationId: String) {
         val cfg = ServiceLocator.params().getForModel(LlamaEngine.currentPath)
+        val live = RuntimeParams.sampling.value
         val sampling: SamplingParams = cfg.sample.copy(
             // Sampling params are "立即生效": apply live values on every generation.
-            nPredict = RuntimeParams.sampling.value.nPredict,
-            temp = RuntimeParams.sampling.value.temp,
-            topK = RuntimeParams.sampling.value.topK,
-            topP = RuntimeParams.sampling.value.topP,
-            minP = RuntimeParams.sampling.value.minP,
-            repeatPenalty = RuntimeParams.sampling.value.repeatPenalty,
-            repeatLastN = RuntimeParams.sampling.value.repeatLastN,
-            frequencyPenalty = RuntimeParams.sampling.value.frequencyPenalty,
-            presencePenalty = RuntimeParams.sampling.value.presencePenalty,
-            seed = RuntimeParams.sampling.value.seed,
-            stop = RuntimeParams.sampling.value.stop
+            nPredict = live.nPredict,
+            temp = live.temp,
+            topK = live.topK,
+            topP = live.topP,
+            minP = live.minP,
+            repeatPenalty = live.repeatPenalty,
+            repeatLastN = live.repeatLastN,
+            frequencyPenalty = live.frequencyPenalty,
+            presencePenalty = live.presencePenalty,
+            seed = live.seed,
+            stop = live.stop,
+            systemPrompt = live.systemPrompt
         )
+        val thinking = RuntimeParams.thinking.value
         val history = ServiceLocator.chat().getMessages(conversationId)
-        val messages = buildPrompt(history, sampling, cfg.load.nCtx)
+        val messages = buildPrompt(history, sampling, cfg.load.nCtx, thinking)
         val built = StringBuilder()
+
+        val startedAt = SystemClock.elapsedRealtime()
+        var firstTokenAt = 0L
+        var tokenCount = 0
+
+        fun snapshot(active: Boolean): GenerationStats {
+            val now = SystemClock.elapsedRealtime()
+            val elapsed = (now - startedAt).coerceAtLeast(0L)
+            val firstMs = if (firstTokenAt > 0L) (firstTokenAt - startedAt).coerceAtLeast(0L) else 0L
+            val speed = if (firstTokenAt > 0L && tokenCount >= 2) {
+                val decodeMs = (now - firstTokenAt).coerceAtLeast(1L)
+                (tokenCount - 1) * 1000f / decodeMs
+            } else 0f
+            return GenerationStats(
+                active = active,
+                tokenCount = tokenCount,
+                elapsedMs = elapsed,
+                firstTokenMs = firstMs,
+                speed = speed
+            )
+        }
 
         _isGenerating.value = true
         _partialText.value = ""
         _error.value = null
+        _statsMessageId.value = null
+        _liveStats.value = GenerationStats(active = true)
         genJob = viewModelScope.launch {
             try {
                 LlamaEngine.generate(messages, sampling).collect { ev ->
                     when (ev) {
                         is GenerationEvent.Token -> {
+                            if (tokenCount == 0) firstTokenAt = SystemClock.elapsedRealtime()
+                            tokenCount++
                             built.append(ev.text)
                             _partialText.value = built.toString()
+                            _liveStats.value = snapshot(active = true)
                         }
                         is GenerationEvent.Done -> {
+                            val stats = snapshot(active = false)
+                            _liveStats.value = stats
+                            _lastStats.value = stats
                             val content = built.toString()
                             if (content.isNotBlank()) {
-                                ServiceLocator.chat().insertMessage(
+                                val entity = ServiceLocator.chat().insertMessage(
                                     conversationId = conversationId,
                                     role = "assistant",
                                     content = content,
                                     tokenEstimate = Formatter.estimateTokens(content)
                                 )
+                                _statsMessageId.value = entity.id
                             }
                             _partialText.value = ""
                             if (ev.reason == "error") {
                                 val detail = runCatching {
-                                    org.json.JSONObject(com.local.llm.engine.LlamaEngine.rawBackendInfo())
+                                    org.json.JSONObject(LlamaEngine.rawBackendInfo())
                                         .optString("last_error", "")
                                 }.getOrDefault("")
                                 _error.value = if (detail.isNotBlank())
@@ -198,6 +286,9 @@ class ChatViewModel : ViewModel() {
                             _isGenerating.value = false
                         }
                         is GenerationEvent.Error -> {
+                            val stats = snapshot(active = false)
+                            _liveStats.value = stats
+                            if (tokenCount > 0) _lastStats.value = stats
                             _partialText.value = ""
                             _error.value = ev.message
                             _isGenerating.value = false
@@ -205,6 +296,11 @@ class ChatViewModel : ViewModel() {
                     }
                 }
             } catch (t: Throwable) {
+                if (tokenCount > 0) {
+                    val stats = snapshot(active = false)
+                    _liveStats.value = stats
+                    _lastStats.value = stats
+                }
                 _error.value = t.message ?: "生成失败"
                 _isGenerating.value = false
             }
@@ -214,14 +310,22 @@ class ChatViewModel : ViewModel() {
     private fun buildPrompt(
         history: List<MessageEntity>,
         sampling: SamplingParams,
-        nCtx: Int
+        nCtx: Int,
+        thinking: ThinkingLevel
     ): List<ChatMessage> {
         val out = mutableListOf<ChatMessage>()
-        if (sampling.systemPrompt.isNotBlank()) {
-            out.add(ChatMessage("system", sampling.systemPrompt))
+        val system = buildString {
+            if (sampling.systemPrompt.isNotBlank()) {
+                append(sampling.systemPrompt.trim())
+                append("\n\n")
+            }
+            // 思考强度指令：始终追加在系统提示词末尾，下一次生成立即生效。
+            append("【思考强度：").append(thinking.label).append("】")
+            append(thinking.directive)
         }
+        out.add(ChatMessage("system", system))
         val budget = (nCtx - sampling.nPredict - 64).coerceAtLeast(256)
-        var tokens = out.sumOf { Formatter.estimateTokens(it.content) }
+        var tokens = Formatter.estimateTokens(system)
         val kept = mutableListOf<ChatMessage>()
         for (m in history.asReversed()) {
             val t = Formatter.estimateTokens(m.content) + 8

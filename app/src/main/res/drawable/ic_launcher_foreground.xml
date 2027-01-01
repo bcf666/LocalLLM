@@ -5,78 +5,77 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-
-    <!-- Soft halo around the local-inference chip -->
+    <!-- Ambient halo behind the spark -->
     <path
-        android:pathData="M54,54m-24,0a24,24 0,1,0 48,0a24,24 0,1,0 -48,0"
-        android:fillColor="#22D3EE"
-        android:fillAlpha="0.16" />
-    <path
-        android:pathData="M56,56m-20,0a20,20 0,1,0 40,0a20,20 0,1,0 -40,0"
-        android:fillColor="#A855F7"
-        android:fillAlpha="0.14" />
-
-    <!-- Circuit pins: 3 per side -->
-    <path
-        android:pathData="M41.5,24.2h1.7v7.5h-1.7z M53.15,24.2h1.7v7.5h-1.7z M64.8,24.2h1.7v7.5h-1.7z
-                          M41.5,76.3h1.7v7.5h-1.7z M53.15,76.3h1.7v7.5h-1.7z M64.8,76.3h1.7v7.5h-1.7z
-                          M24.2,41.5h7.5v1.7h-7.5z M24.2,53.15h7.5v1.7h-7.5z M24.2,64.8h7.5v1.7h-7.5z
-                          M76.3,41.5h7.5v1.7h-7.5z M76.3,53.15h7.5v1.7h-7.5z M76.3,64.8h7.5v1.7h-7.5z"
-        android:fillColor="#38E0F0" />
-
-    <!-- Chip body -->
-    <path
-        android:pathData="M41.35,32.65h25.3a8.7,8.7 0,0 1,8.7 8.7v25.3a8.7,8.7 0,0 1,-8.7 8.7h-25.3a8.7,8.7 0,0 1,-8.7 -8.7v-25.3a8.7,8.7 0,0 1,8.7 -8.7z"
-        android:fillColor="#111C42" />
-
-    <!-- Cyan-to-violet gradient chip border -->
-    <path
-        android:pathData="M41.35,32.65h25.3a8.7,8.7 0,0 1,8.7 8.7v25.3a8.7,8.7 0,0 1,-8.7 8.7h-25.3a8.7,8.7 0,0 1,-8.7 -8.7v-25.3a8.7,8.7 0,0 1,8.7 -8.7z"
-        android:strokeWidth="1.5">
-        <aapt:attr name="android:strokeColor">
+        android:pathData="M54,54m-30,0a30,30 0,1,0 60,0a30,30 0,1,0 -60,0">
+        <aapt:attr name="android:fillColor">
             <gradient
-                android:type="linear"
-                android:startX="32" android:startY="32"
-                android:endX="76" android:endY="76"
-                android:startColor="#2DE5F0"
-                android:endColor="#B068FF" />
+                android:type="radial"
+                android:centerX="54" android:centerY="54"
+                android:gradientRadius="30"
+                android:startColor="#4D5FE9FF"
+                android:endColor="#005FE9FF" />
         </aapt:attr>
     </path>
 
-    <!-- Neural links inside the chip -->
+    <!-- Tilted orbit ring -->
     <path
-        android:pathData="M54,54L42.36,42.36 M54,54L65.64,42.36 M54,54L42.36,65.64 M54,54L65.64,65.64"
-        android:strokeColor="#60C8FF"
-        android:strokeAlpha="0.8"
-        android:strokeWidth="1.1"
-        android:strokeLineCap="round" />
-    <path
-        android:pathData="M42.36,42.36L65.64,42.36 M42.36,65.64L65.64,65.64"
-        android:strokeColor="#6E69F5"
-        android:strokeAlpha="0.6"
-        android:strokeWidth="0.8" />
+        android:pathData="M75.65,41.5 C78.27,46.04 70.71,55.32 58.75,62.23 C46.79,69.13 34.97,71.04 32.35,66.5 C29.73,61.96 37.29,52.68 49.25,45.77 C61.21,38.87 73.03,36.96 75.65,41.5 Z"
+        android:strokeWidth="1.85"
+        android:strokeAlpha="0.95">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:type="linear"
+                android:startX="30" android:startY="24"
+                android:endX="80" android:endY="82"
+                android:startColor="#4FE6F8"
+                android:centerColor="#A07CFF"
+                android:endColor="#F58BE4" />
+        </aapt:attr>
+    </path>
 
-    <!-- Four satellite nodes -->
+    <!-- Orbiting satellites -->
     <path
-        android:pathData="M42.36,42.36m-2.9,0a2.9,2.9 0,1,0 5.8,0a2.9,2.9 0,1,0 -5.8,0
-                          M65.64,42.36m-2.9,0a2.9,2.9 0,1,0 5.8,0a2.9,2.9 0,1,0 -5.8,0
-                          M42.36,65.64m-2.9,0a2.9,2.9 0,1,0 5.8,0a2.9,2.9 0,1,0 -5.8,0
-                          M65.64,65.64m-2.9,0a2.9,2.9 0,1,0 5.8,0a2.9,2.9 0,1,0 -5.8,0"
-        android:fillColor="#38E8F5"
-        android:strokeColor="#DCFCFF"
-        android:strokeWidth="0.5" />
+        android:pathData="M37.11,68.9m-2.3,0a2.3,2.3 0,1,0 4.6,0a2.3,2.3 0,1,0 -4.6,0 M73.12,39.57m-1.9,0a1.9,1.9 0,1,0 3.8,0a1.9,1.9 0,1,0 -3.8,0 M71.07,52.79m-1.6,0a1.6,1.6 0,1,0 3.2,0a1.6,1.6 0,1,0 -3.2,0"
+        android:fillColor="#E8FBFF" />
 
-    <!-- Central AI core -->
+    <!-- Four-point spark -->
     <path
-        android:pathData="M54,54m-6.3,0a6.3,6.3 0,1,0 12.6,0a6.3,6.3 0,1,0 -12.6,0"
-        android:fillColor="#AF76FF"
-        android:strokeColor="#F0F5FF"
-        android:strokeWidth="0.7" />
+        android:pathData="M54,32
+            C56.4,44.8 61.2,49.6 74,52
+            C61.2,54.4 56.4,59.2 54,72
+            C51.6,59.2 46.8,54.4 34,52
+            C46.8,49.6 51.6,44.8 54,32 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="54" android:startY="32"
+                android:endX="54" android:endY="72"
+                android:startColor="#FFFFFFFF"
+                android:centerColor="#C8F4FF"
+                android:endColor="#B79CFF" />
+        </aapt:attr>
+    </path>
+
+    <!-- Secondary diagonal glint -->
     <path
-        android:pathData="M54,54m-3.15,0a3.15,3.15 0,1,0 6.3,0a3.15,3.15 0,1,0 -6.3,0"
-        android:fillColor="#EBFAFF" />
-    <!-- Four-point sparkle -->
+        android:pathData="M54,38
+            C55.1,49.6 58.4,52.9 70,54
+            C58.4,55.1 55.1,58.4 54,70
+            C52.9,58.4 49.6,55.1 38,54
+            C49.6,52.9 52.9,49.6 54,38 Z"
+        android:fillColor="#33FFFFFF" />
+
+    <!-- Luminous core -->
     <path
-        android:pathData="M54,48.6L55.1,52.9L59.4,54L55.1,55.1L54,59.4L52.9,55.1L48.6,54L52.9,52.9Z"
-        android:fillColor="#FFFFFF" />
+        android:pathData="M54,54m-6.5,0a6.5,6.5 0,1,0 13,0a6.5,6.5 0,1,0 -13,0">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="radial"
+                android:centerX="54" android:centerY="54"
+                android:gradientRadius="7"
+                android:startColor="#FFFFFFFF"
+                android:endColor="#00FFFFFF" />
+        </aapt:attr>
+    </path>
 </vector>

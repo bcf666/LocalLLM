@@ -1,5 +1,6 @@
 package com.local.llm.ui.params
 
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -23,12 +24,14 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -41,7 +44,10 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.local.llm.di.ServiceLocator
 import com.local.llm.engine.EffectTiming
+import com.local.llm.engine.RuntimeParams
+import com.local.llm.engine.ThinkingLevel
 import com.local.llm.ui.components.DropdownRow
 import com.local.llm.ui.components.ParamGroup
 import com.local.llm.ui.components.SliderRow
@@ -60,6 +66,7 @@ fun ParamsScreen(
     )
     val config by vm.config.collectAsStateWithLifecycle()
     val hasOverride by vm.hasOverride.collectAsStateWithLifecycle()
+    val thinking by RuntimeParams.thinking.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
     var newStop by remember { mutableStateOf("") }
 
@@ -68,8 +75,12 @@ fun ParamsScreen(
     }
 
     Scaffold(
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.background
+                ),
                 title = { Text(if (vm.isModelScope) "每模型参数覆盖" else "全局默认参数") },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
@@ -151,6 +162,31 @@ fun ParamsScreen(
                     config.load.splitMode, EffectTiming.NEXT_LOAD) {
                     vm.updateLoad { l -> l.copy(splitMode = it) }
                 }
+            }
+
+            ParamGroup("思考强度", "控制模型回答前的推理深度，下一次生成立即生效") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    ThinkingLevel.entries.forEach { level ->
+                        FilterChip(
+                            selected = level == thinking,
+                            onClick = {
+                                RuntimeParams.updateThinking(level)
+                                ServiceLocator.prefs().thinkingLevel = level.key
+                            },
+                            label = { Text(level.label) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "当前：${thinking.label} · ${thinking.hint}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
 
             ParamGroup("采样参数", "修改后在下一次生成时立即生效") {

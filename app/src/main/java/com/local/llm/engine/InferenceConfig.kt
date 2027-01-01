@@ -153,8 +153,16 @@ fun messagesToJson(messages: List<ChatMessage>): String {
 /** Live sampling parameters shared between the Params screen and Chat screen. */
 object RuntimeParams {
     val sampling = MutableStateFlow(SamplingParams())
+
+    /** 思考强度：参数页 / 对话页共用，下一次生成立即生效。 */
+    val thinking = MutableStateFlow(ThinkingLevel.DEFAULT)
+
     fun update(params: SamplingParams) {
         sampling.value = params
+    }
+
+    fun updateThinking(level: ThinkingLevel) {
+        thinking.value = level
     }
 }
 

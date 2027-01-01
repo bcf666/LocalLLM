@@ -64,6 +64,8 @@ object ServiceLocator {
         )
         backendProbe = BackendProbe(appContext, prefs)
         llamaEngine = LlamaEngine.apply { attach(backendProbe, prefs) }
+        com.local.llm.engine.RuntimeParams.thinking.value =
+            com.local.llm.engine.ThinkingLevel.fromKey(prefs.thinkingLevel)
         // Detect a native GPU driver crash from a previous process.
         backendProbe.recoverFromPendingGpuAttempt()
     }
@@ -115,6 +117,10 @@ class AppPrefs(context: Context) {
         get() = sp.getBoolean(KEY_PENDING_GPU, false)
         set(value) { sp.edit().putBoolean(KEY_PENDING_GPU, value).commit() }
 
+    var thinkingLevel: String
+        get() = sp.getString(KEY_THINKING, "medium") ?: "medium"
+        set(value) = sp.edit().putString(KEY_THINKING, value).apply()
+
     companion object {
         private const val KEY_SOURCE = "default_source"
         private const val KEY_LAST_SOURCE = "last_successful_source"
@@ -123,5 +129,6 @@ class AppPrefs(context: Context) {
         private const val KEY_STORAGE_DIR = "storage_dir"
         private const val KEY_CELLULAR = "allow_cellular"
         private const val KEY_PENDING_GPU = "pending_gpu_attempt"
+        private const val KEY_THINKING = "thinking_level"
     }
 }
