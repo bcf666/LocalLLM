@@ -437,15 +437,32 @@ std::atomic<jlong> g_nextHandle{1};
 std::once_flag g_backendInit;
 std::atomic<bool> g_logEnabled{false};
 std::string g_lastError;
+std::string g_recentError;
+std::mutex g_errorMutex;
 
 extern "C" void llamaLogCallback(ggml_log_level level, const char * text, void * user_data) {
     (void) user_data;
+    if (text == nullptr) return;
+    if (level == GGML_LOG_LEVEL_ERROR) {
+        std::lock_guard<std::mutex> lock(g_errorMutex);
+        if (g_recentError.size() < 1024) {
+            g_recentError += text;
+            if (g_recentError.size() > 1024) g_recentError.resize(1024);
+        }
+    }
     if (!g_logEnabled.load()) return;
     int prio = ANDROID_LOG_INFO;
     if (level == GGML_LOG_LEVEL_ERROR) prio = ANDROID_LOG_ERROR;
     else if (level == GGML_LOG_LEVEL_WARN) prio = ANDROID_LOG_WARN;
     else if (level == GGML_LOG_LEVEL_DEBUG) prio = ANDROID_LOG_DEBUG;
     __android_log_write(prio, "llama.cpp", text);
+}
+
+std::string takeRecentError() {
+    std::lock_guard<std::mutex> lock(g_errorMutex);
+    std::string out = g_recentError;
+    g_recentError.clear();
+    return out;
 }
 
 bool abortCallback(void * data) {
@@ -480,7 +497,11 @@ void invokeCallbackString(JavaVM * vm, jobject callback, const char * methodName
     int status = vm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6);
     bool attached = false;
     if (status == JNI_EDETACHED) {
+#ifdef __ANDROID__
         if (vm->AttachCurrentThread(&env, nullptr) != JNI_OK) {
+#else
+        if (vm->AttachCurrentThread(reinterpret_cast<void **>(&env), nullptr) != JNI_OK) {
+#endif
             LOGW("AttachCurrentThread failed");
             return;
         }
@@ -597,6 +618,7 @@ llama_sampler * buildSampler(const llama_vocab * vocab, const SampleParams & p) 
     if (p.repeat_last_n != 0 || p.repeat_penalty > 1.0f ||
         p.frequency_penalty != 0.0f || p.presence_penalty != 0.0f) {
         llama_sampler_chain_add(chain, llama_sampler_init_penalties(
+                llama_vocab_n_tokens(vocab),
                 p.repeat_last_n, p.repeat_penalty, p.frequency_penalty, p.presence_penalty));
     }
     if (!p.grammar.empty()) {
@@ -657,12 +679,19 @@ void runGeneration(const std::shared_ptr<Session> & session,
         return;
     }
 
+    // llama_chat_apply_template emits literal special markers such as
+    // "<|im_start|>" and "<|im_end|>". They must be tokenized with
+    // parse_special=true so llama.cpp maps them to real special token IDs;
+    // otherwise models like LFM3 echo the literal markers forever.
+    const char * tmpl = llama_model_chat_template(session->model, nullptr);
+    const bool useTemplate = tmpl != nullptr && tmpl[0] != '\0';
+    const bool addBos = useTemplate ? false : llama_vocab_get_add_bos(vocab);
     int32_t rawCount = llama_tokenize(vocab, prompt.c_str(), static_cast<int32_t>(prompt.size()),
-                                      nullptr, 0, true, false);
+                                      nullptr, 0, addBos, true);
     int32_t capacity = std::abs(rawCount) + 64;
     std::vector<llama_token> tokens(static_cast<size_t>(capacity));
     int32_t nPrompt = llama_tokenize(vocab, prompt.c_str(), static_cast<int32_t>(prompt.size()),
-                                     tokens.data(), capacity, true, false);
+                                     tokens.data(), capacity, addBos, true);
     if (nPrompt < 0) {
         finish("error");
         return;
@@ -673,7 +702,6 @@ void runGeneration(const std::shared_ptr<Session> & session,
     int32_t reserve = std::min<int32_t>(p.n_predict, 128) + 1;
     int32_t maxPrompt = std::max<int32_t>(32, static_cast<int32_t>(nCtx) - reserve);
     if (nPrompt > maxPrompt) {
-        bool addBos = llama_vocab_get_add_bos(vocab);
         int32_t start = nPrompt - maxPrompt;
         if (addBos && start > 0) {
             ++start;
@@ -687,7 +715,7 @@ void runGeneration(const std::shared_ptr<Session> & session,
         LOGW("prompt truncated to %d tokens (n_ctx=%u)", nPrompt, nCtx);
     }
 
-    llama_kv_self_clear(session->ctx);
+    llama_memory_clear(llama_get_memory(session->ctx), true);
     int32_t nBatch = std::max(1, std::min({p.n_predict > 0 ? static_cast<int32_t>(llama_n_batch(session->ctx)) : 512,
                                            static_cast<int32_t>(llama_n_ubatch(session->ctx)),
                                            static_cast<int32_t>(tokens.size())}));
@@ -877,6 +905,7 @@ Java_com_local_llm_engine_LlamaEngine_nativeLoadModel(JNIEnv * env, jclass,
     std::string cPath = jstringToStd(env, path);
     std::string cParams = jstringToStd(env, paramsJson);
     g_lastError.clear();
+    takeRecentError();
     if (cPath.empty()) {
         g_lastError = "empty model path";
         return 0;
@@ -900,8 +929,8 @@ Java_com_local_llm_engine_LlamaEngine_nativeLoadModel(JNIEnv * env, jclass,
     LoadParams p = LoadParams::fromJson(cParams);
     g_logEnabled.store(p.log_enabled);
     if (p.n_gpu_layers > 0 && !vulkanRuntimeSupported()) {
-        // Do not fail loading: silently fall back to CPU on devices whose
-        // Vulkan driver would trigger GGML_ABORT inside ggml-vulkan.
+        // Do not fail loading: fall back to CPU when the Vulkan 1.2 runtime
+        // check fails, avoiding driver exceptions inside ggml-vulkan.
         LOGW("Vulkan 1.2 runtime unavailable, forcing n_gpu_layers=0 (CPU)");
         p.n_gpu_layers = 0;
     }
@@ -916,8 +945,11 @@ Java_com_local_llm_engine_LlamaEngine_nativeLoadModel(JNIEnv * env, jclass,
     llama_model_params mparams = llama_model_default_params();
     mparams.n_gpu_layers = p.n_gpu_layers;
     mparams.main_gpu = p.main_gpu;
-    mparams.use_mmap = p.mmap;
-    mparams.use_mlock = p.mlock;
+    // b11960 replaced use_mmap/use_mlock booleans with llama_load_mode.
+    if (p.mmap && p.mlock) mparams.load_mode = LLAMA_LOAD_MODE_MMAP_MLOCK;
+    else if (p.mmap) mparams.load_mode = LLAMA_LOAD_MODE_MMAP;
+    else if (p.mlock) mparams.load_mode = LLAMA_LOAD_MODE_MLOCK;
+    else mparams.load_mode = LLAMA_LOAD_MODE_NONE;
     mparams.progress_callback = progressCallback;
     mparams.split_mode = LLAMA_SPLIT_MODE_LAYER;
     if (p.split_mode == "none") mparams.split_mode = LLAMA_SPLIT_MODE_NONE;
@@ -926,8 +958,10 @@ Java_com_local_llm_engine_LlamaEngine_nativeLoadModel(JNIEnv * env, jclass,
     LOGI("loading model=%s n_ctx=%d n_gpu_layers=%d", cPath.c_str(), p.n_ctx, p.n_gpu_layers);
     session->model = llama_model_load_from_file(cPath.c_str(), mparams);
     if (session->model == nullptr) {
+        std::string detail = takeRecentError();
         g_lastError = "llama_model_load_from_file failed (n_gpu_layers=" +
                       std::to_string(p.n_gpu_layers) + ")";
+        if (!detail.empty()) g_lastError += ": " + detail;
         LOGE("%s", g_lastError.c_str());
         return 0;
     }
@@ -941,7 +975,9 @@ Java_com_local_llm_engine_LlamaEngine_nativeLoadModel(JNIEnv * env, jclass,
                                                                     static_cast<int32_t>(cparams.n_batch))));
     cparams.n_threads = p.n_threads;
     cparams.n_threads_batch = p.n_threads_batch;
-    cparams.flash_attn = p.flash_attn;
+    cparams.flash_attn_type = p.flash_attn
+                              ? LLAMA_FLASH_ATTN_TYPE_ENABLED
+                              : LLAMA_FLASH_ATTN_TYPE_DISABLED;
     // 0 = inherit RoPE frequencies from GGUF metadata (critical for Llama 3 /
     // Qwen / DeepSeek). Only override when the user explicitly changed them.
     if (std::fabs(p.rope_freq_base - 10000.0f) > 1e-3f ||
@@ -956,8 +992,10 @@ Java_com_local_llm_engine_LlamaEngine_nativeLoadModel(JNIEnv * env, jclass,
 
     session->ctx = llama_init_from_model(session->model, cparams);
     if (session->ctx == nullptr) {
+        std::string detail = takeRecentError();
         g_lastError = "llama_init_from_model failed (n_gpu_layers=" +
                       std::to_string(p.n_gpu_layers) + ")";
+        if (!detail.empty()) g_lastError += ": " + detail;
         LOGE("%s", g_lastError.c_str());
         llama_model_free(session->model);
         session->model = nullptr;
@@ -1029,7 +1067,11 @@ Java_com_local_llm_engine_LlamaEngine_nativeGenerate(JNIEnv * env, jclass,
         int st = vm->GetEnv(reinterpret_cast<void **>(&tEnv), JNI_VERSION_1_6);
         bool attached = false;
         if (st == JNI_EDETACHED) {
+#ifdef __ANDROID__
             if (vm->AttachCurrentThread(&tEnv, nullptr) == JNI_OK) {
+#else
+            if (vm->AttachCurrentThread(reinterpret_cast<void **>(&tEnv), nullptr) == JNI_OK) {
+#endif
                 attached = true;
             }
         }

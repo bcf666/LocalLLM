@@ -3,7 +3,15 @@
 Kotlin + Jetpack Compose (Material3) + MVVM + Room + Coroutines/Flow + llama.cpp (CMake + JNI)。
 模型加载后，对话、历史与参数调整完全离线；仅下载阶段需要网络。
 
-> **v1.0.2 更新**：修复加载阶段闪退。ggml-vulkan（b4900）在系统 Vulkan < 1.2 或
+> **v1.0.3 更新**：升级 llama.cpp 至 `b11960`（v0.8.0），支持 LFM3 / LFM2.5 等新架构 GGUF
+> （此前 `b4900` 不认识 LFM3 导致 `llama_model_load_from_file failed`）；JNI 同步适配新版
+> `llama_load_mode`、`flash_attn_type`、`llama_sampler_init_penalties`、`llama_memory_clear` API，
+> 并把 llama.cpp 的 ERROR 日志附加载入失败提示中；chat template 渲染结果改用
+> `parse_special=true` 词元化（修复 LFM3 复读 `<|im_start|>` 标签）；为原生库启用
+> `-Wl,-z,max-page-size=16384` 并升级 `androidx.graphics:graphics-path:1.1.0`，
+> 完整满足 Android 15/16 的 16 KB 页对齐要求。
+
+> **v1.0.2 更新**：修复加载阶段闪退。ggml-vulkan（当时使用 b4900）在系统 Vulkan < 1.2 或
 > `vkCreateInstance` 失败时会调用 `GGML_ABORT("fatal error")` 直接终止进程，Java 层无法捕获。
 > 新增独立编译单元 `vulkan_probe.cpp`，在 `nativeBackendInfo` / `nativeLoadModel` 触及
 > ggml Vulkan 设备枚举前用真实 Vulkan API 完成版本与实例探测（并过滤软件渲染设备），
@@ -18,23 +26,23 @@ Kotlin + Jetpack Compose (Material3) + MVVM + Room + Coroutines/Flow + llama.cpp
 
 ## 1. 第三方二进制获取与目录约定
 
-### 1.1 llama.cpp（固定 commit `b4900`）
+### 1.1 llama.cpp（固定 commit `b11960`）
 
-本工程 JNI 严格对齐 `ggml-org/llama.cpp` commit `b4900` 的 C API
+本工程 JNI 严格对齐 `ggml-org/llama.cpp` commit `b11960` 的 C API
 （`llama_model_load_from_file`、`llama_init_from_model`、`llama_decode`、`llama_sampler_*` 等）。
 请将其放入 `app/src/main/cpp/llama.cpp`（作为 git submodule 或固定 commit 拷贝）：
 
 ```bash
 cd LocalLLM
 git init
-git submodule add -b b4900 https://github.com/ggml-org/llama.cpp.git app/src/main/cpp/llama.cpp
-cd app/src/main/cpp/llama.cpp && git checkout b4900
+git submodule add -b b11960 https://github.com/ggml-org/llama.cpp.git app/src/main/cpp/llama.cpp
+cd app/src/main/cpp/llama.cpp && git checkout b11960
 ```
 
 或使用压缩包（无需 git submodule）：
 
 ```bash
-curl -L https://github.com/ggml-org/llama.cpp/archive/refs/tags/b4900.tar.gz -o llama.tar.gz
+curl -L https://github.com/ggml-org/llama.cpp/archive/refs/tags/b11960.tar.gz -o llama.tar.gz
 mkdir -p app/src/main/cpp/llama.cpp
 tar -xzf llama.tar.gz -C app/src/main/cpp/llama.cpp --strip-components=1
 ```
@@ -44,7 +52,7 @@ tar -xzf llama.tar.gz -C app/src/main/cpp/llama.cpp --strip-components=1
 
 ### 1.2 Vulkan 着色器编译器 glslc（Vulkan 必需）
 
-commit `b4900` 的 `ggml/src/ggml-vulkan/CMakeLists.txt` 需要 `Vulkan_GLSLC_EXECUTABLE`
+commit `b11960` 的 `ggml/src/ggml-vulkan/CMakeLists.txt` 需要 `Vulkan_GLSLC_EXECUTABLE`
 与 PATH 中的 `glslc`（Android NDK 不自带 glslc）。推荐使用 Debian `glslc_2023.2-1_amd64.deb`
 （与 Android 交叉编译的 `vulkan-shaders-gen` 保持一致；更新版本的 glslc 会启用
 cooperative matrix 宏，而 Android 交叉编译的 shader 生成器不会定义同名宏，导致编译不匹配）。
@@ -69,17 +77,21 @@ llama.glslc=/opt/glslc/usr/bin/glslc
 ```
 
 `app/src/main/cpp/third_party/vulkan/` 已附带 Khronos Vulkan-Headers v1.3.275 的
-C++ 头文件（`vulkan.hpp` 等，Apache-2.0 OR MIT），因为 Android NDK 只提供 `vulkan.h`。
+C++ 头文件（`vulkan.hpp` 等，Apache-2.0 OR MIT），因为 Android NDK 只提供 `vulkan.h`；
+`third_party/SPIRV-Headers/` 与 `third_party/spirv/unified1/spirv.hpp` 则满足 b11960 的
+`find_package(SPIRV-Headers CONFIG REQUIRED)`，无需额外安装 Vulkan SDK。
 
-> 运行时说明：Android API 26/27 的系统 `libvulkan.so` 仅包含 Vulkan 1.0 符号，
-> 因此应用在该系统上自动使用 CPU；API 28+ 才启用 Vulkan GPU 卸载。
-> `llama_jni.cpp` 通过 `dlopen("libvulkan.so")` 动态解析 3 个 Vulkan 1.1 入口点，
-> 保证 minSdk 26 可链接，同时在新系统上调用真实 Vulkan 驱动。
+> 运行时说明：ggml-vulkan 要求系统 Vulkan ≥ 1.2。`vulkan_probe.cpp` 在触及 ggml 的
+> Vulkan 设备枚举前用真实 Vulkan API 探测版本、`vkCreateInstance` 与物理设备，
+> 不满足时自动强制纯 CPU 加载；`llama_jni.cpp` 另通过 `dlopen("libvulkan.so")`
+> 动态解析 3 个 Vulkan 1.1 入口点，保证 minSdk 26 可链接。
 
 也可通过环境变量 `LOCALLLM_GLSLC` / `LOCALLLM_VULKAN` 传入。
 Gradle 默认传入 `-DLLAMA_VULKAN=ON -DGGML_VULKAN=ON`，并由 CMake 将 `LLAMA_VULKAN` 映射到
-commit `b4900` 实际生效的 `GGML_VULKAN` 选项；同时关闭 OpenMP、native 架构自动探测与 x86 专有指令，
-在 `arm64-v8a` 启用 `armv8-a`（NEON 基线）。
+commit `b11960` 实际生效的 `GGML_VULKAN` 选项；同时关闭 OpenMP、native 架构自动探测与 x86 专有指令，
+在 `arm64-v8a` 启用 `armv8-a`（NEON 基线）。CMake 统一设置
+`-Wl,-z,max-page-size=16384`，所有 `.so` 的 ELF LOAD 段按 16 KB 对齐，满足 Android 15/16
+的 16 KB 页面大小要求；APK 内 `.so` 由 AGP 8.7.3 以 16 KB ZIP 对齐打包。
 
 ### 1.3 Android 环境
 
@@ -90,10 +102,11 @@ commit `b4900` 实际生效的 `GGML_VULKAN` 选项；同时关闭 OpenMP、nati
 
 ### 1.4 模型文件
 
-推荐先用 ≤1B 的 Q4_K_M GGUF 验证，例如：
+推荐先用 ≤1B 或 Q4 量化的 GGUF 验证，例如：
 
 - HuggingFace：`Qwen/Qwen2.5-0.5B-Instruct-GGUF` → `qwen2.5-0.5b-instruct-q4_k_m.gguf`
 - 魔搭：`Qwen/Qwen2.5-0.5B-Instruct-GGUF`
+- LFM3：`LiquidAI/LFM3-1.7B-GGUF` → `LFM3-1.7B-Q4_K_M.gguf` 或 `LFM3-1.7B-QAD-Q4_0.gguf`（约 1 GB，适合手机）。`LFM3-1.7B-BF16.gguf`（3.23 GB）虽已被 b11960 支持，但在内存较小的设备上仍可能因权重体积过大而加载失败，建议改用 Q4 量化。LFM3 推荐采样：`temp=0.1, top_k=50, top_p=1.0, min_p=0.0, repeat_penalty=1.1`。
 
 应用内「下载/导入」页支持 HF 直连 / hf-mirror.com 镜像 / 魔搭 / 本地 SAF 导入，
 带 HTTP Range 断点续传、大小校验、失败重试、并发上限 2、Wi-Fi/移动网络提示。

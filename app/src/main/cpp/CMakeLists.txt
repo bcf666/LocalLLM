@@ -11,6 +11,8 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(LLAMA_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(LLAMA_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(LLAMA_BUILD_SERVER OFF CACHE BOOL "" FORCE)
+set(LLAMA_BUILD_TOOLS OFF CACHE BOOL "" FORCE)
+set(LLAMA_BUILD_APP OFF CACHE BOOL "" FORCE)
 set(LLAMA_BUILD_COMMON OFF CACHE BOOL "" FORCE)
 set(LLAMA_CURL OFF CACHE BOOL "" FORCE)
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
@@ -23,9 +25,15 @@ if (LLAMA_VULKAN)
     set(GGML_VULKAN ON CACHE BOOL "" FORCE)
 endif()
 
-# Android NDK ships vulkan.h but not the C++ vulkan.hpp wrapper required by
-# ggml-vulkan. Provide the matching Khronos Vulkan-Headers v1.3.275 C++ headers.
+# Android NDK ships vulkan.h but not the C++ vulkan.hpp / SPIRV-Headers files
+# required by ggml-vulkan. Provide matching Khronos headers plus a minimal
+# SPIRV-Headers CMake config so find_package(SPIRV-Headers CONFIG) succeeds.
 include_directories(BEFORE ${CMAKE_CURRENT_SOURCE_DIR}/third_party)
+set(SPIRV-Headers_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/SPIRV-Headers" CACHE PATH "" FORCE)
+
+# Android 15+/16 16 KB page-size devices require ELF LOAD segments aligned to
+# 16384 bytes. Apply to every shared library produced by this build.
+set(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS} -Wl,-z,max-page-size=16384")
 
 # arm64-v8a has NEON as an architectural baseline; no x86-specific flags are used.
 add_subdirectory(llama.cpp)
