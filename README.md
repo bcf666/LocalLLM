@@ -3,6 +3,19 @@
 Kotlin + Jetpack Compose (Material3) + MVVM + Room + Coroutines/Flow + llama.cpp (CMake + JNI)。
 模型加载后，对话、历史与参数调整完全离线；仅下载阶段需要网络。
 
+> **v1.2.0 更新（本地 API 服务 / Server 功能）**
+> - 新增 **本地 OpenAI 兼容 HTTP 服务**：在「设置 → 本地 API 服务」一键开启，同一 Wi-Fi 下的
+>   电脑 / 其他设备可通过 `http://<手机IP>:<端口>/v1` 调用手机上已加载的模型。
+> - 支持 `GET /health`、`GET /v1/models`、`POST /v1/chat/completions`、`POST /v1/completions`，
+>   对话与补全均支持 `stream=true`（SSE chunked 流式输出）、`stop`、`temperature`、`top_p`、
+>   `presence_penalty` / `frequency_penalty`、`max_tokens` 等字段，以及
+>   `stream_options.include_usage`。
+> - 服务由前台服务（`LocalServerService`，`dataSync` 类型）保活，通知栏显示地址并可一键停止；
+>   可自定义端口（默认 `8081`）、复制局域网 / 本机 Base URL、查看最近 100 条请求日志（状态码 / 耗时 / token 数）。
+> - 推理通过 `LlamaEngine` 全局 `genLock` 串行化：服务与对话页共享同一模型会话，并发请求自动排队，
+>   不会互相破坏 KV 缓存；请求未传入的采样参数沿用应用当前设置，`reasoning_effort` /
+>   `thinking_level` 可按请求覆盖思考强度。
+
 > **v1.1.0 更新（界面重设计 + 两个新功能）**
 > - **全新应用图标**：深靛蓝渐变底 + 倾斜渐变轨道环 + 发光四角星核心，自适应矢量包含
 >   `monochrome` 单色层（Android 13+ 主题图标），并以高分辨率渲染全部密度 PNG。
@@ -196,3 +209,41 @@ GitHub Releases 中已提供预编译的 `app-debug.apk`，可直接安装体验
   的全尺寸及圆形 PNG 兜底。
 - 崩溃诊断：`App.kt` 安装 `CrashHandler`，未捕获异常（含原生崩溃前的 Java 栈）写入
   `filesDir/crash-last.log`，可在「设置 → 查看最近崩溃日志」中查看与清空。
+
+## 6. 本地 API 服务（OpenAI 兼容）
+
+入口：**设置 → 本地 API 服务**（`ui/server/ServerScreen.kt`），默认端口 `8081`（`AppPrefs.serverPort` 持久化）。
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/` | 服务说明与接口列表 |
+| GET | `/health` | 健康检查、模型是否已加载、上下文长度 |
+| GET | `/v1/models` | 当前模型（OpenAI models 格式，无模型时返回 `local-llm`） |
+| POST | `/v1/chat/completions` | 对话补全；`stream=true` 返回 SSE，支持 `stream_options.include_usage` |
+| POST | `/v1/completions` | 文本补全；支持 `stream=true` |
+
+实现要点：
+
+- `server/HttpServer.kt`：基于 `ServerSocket` 的极简 HTTP/1.1 服务器（无第三方依赖），
+  每个连接一个请求，流式响应使用 `Transfer-Encoding: chunked`，支持 CORS 预检与 chunked 请求体。
+- `server/OpenAiApi.kt`：OpenAI 字段映射（`temperature` / `top_p` / `top_k` / `min_p` /
+  `max_tokens` / `max_completion_tokens` / `stop` / `seed` / `presence_penalty` /
+  `frequency_penalty`），`messages` 支持字符串或 `[{type:"text",text:"..."}]` 数组；
+  `reasoning_effort` / `thinking_level` 可覆盖思考强度（`off` / `low` / `medium` / `high`），
+  未传时沿用应用当前设置；输出侧的停止序列由 `StopFilter` 截断，不会泄露给客户端。
+- `server/LocalApiServer.kt`：服务状态（`ServerStatus`）与最近 100 条请求日志（`RequestLogEntry`）的
+  `StateFlow`，以及局域网 IPv4 地址枚举（跳过蜂窝 / VPN / dummy 接口）。
+- `server/LocalServerService.kt`：前台服务（`foregroundServiceType="dataSync"`），保持进程与已加载模型存活；
+  通知栏显示 `http://127.0.0.1:<端口>/v1`，并提供「停止」操作。
+- `LlamaEngine` 新增全局 `genLock`：`generate` / `loadModel` / `unload` 共用同一把互斥锁，
+  本地 API 请求、对话页生成、模型加载卸载按顺序执行，避免并发访问同一 KV cache。
+
+> 安全提示：服务无鉴权，仅建议在可信局域网 / 热点使用；不要在公共 Wi-Fi 下开启。
+
+调用示例：
+
+```bash
+curl http://127.0.0.1:8081/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -d '{"model":"local","messages":[{"role":"user","content":"你好"}],"stream":true}'
+```

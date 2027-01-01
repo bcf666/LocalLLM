@@ -1,6 +1,7 @@
 package com.local.llm.engine
 
 import com.local.llm.di.AppPrefs
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.awaitClose
@@ -69,6 +70,13 @@ object LlamaEngine {
     private lateinit var prefs: AppPrefs
     private val lock = Mutex()
 
+    /**
+     * Serialises inference. The native session owns a single KV cache and a
+     * single worker thread, so the chat UI and the local HTTP server must never
+     * generate at the same time.
+     */
+    private val genLock = Mutex()
+
     @Volatile
     private var handle: Long = 0L
     @Volatile
@@ -105,65 +113,69 @@ object LlamaEngine {
     suspend fun loadModel(path: String, config: InferenceConfig): Result<LoadResult> =
         withContext(Dispatchers.Default) {
             lock.withLock {
-                ensureInitialized()
-                state.value = EngineState.Loading(path)
-                try {
-                    if (handle != 0L) nativeFreeModel(handle)
-                    handle = 0L
-                    loadedPath = null
+                genLock.withLock {
+                    ensureInitialized()
+                    state.value = EngineState.Loading(path)
+                    try {
+                        if (handle != 0L) nativeFreeModel(handle)
+                        handle = 0L
+                        loadedPath = null
 
-                    val requested = config.load.nGpuLayers
-                    val gpuLayers = probe.effectiveGpuLayers(requested)
-                    val useGpu = gpuLayers > 0
-                    if (useGpu) probe.beginGpuAttempt()
+                        val requested = config.load.nGpuLayers
+                        val gpuLayers = probe.effectiveGpuLayers(requested)
+                        val useGpu = gpuLayers > 0
+                        if (useGpu) probe.beginGpuAttempt()
 
-                    var resultHandle = nativeLoadModel(
-                        path,
-                        config.load.copy(nGpuLayers = gpuLayers).toJson(prefs.logEnabled)
-                    )
-                    var fellBack = false
-                    var warning: String? = null
-
-                    if (resultHandle == 0L && useGpu) {
-                        val err = backendInfo().lastError
-                        probe.markGpuCrash()
-                        fellBack = true
-                        warning = "GPU/Vulkan 加载失败（$err），已自动回退 CPU 并记录崩溃标记"
-                        resultHandle = nativeLoadModel(
+                        var resultHandle = nativeLoadModel(
                             path,
-                            config.load.copy(nGpuLayers = 0).toJson(prefs.logEnabled)
+                            config.load.copy(nGpuLayers = gpuLayers).toJson(prefs.logEnabled)
                         )
-                    }
+                        var fellBack = false
+                        var warning: String? = null
 
-                    if (resultHandle == 0L) {
+                        if (resultHandle == 0L && useGpu) {
+                            val err = backendInfo().lastError
+                            probe.markGpuCrash()
+                            fellBack = true
+                            warning = "GPU/Vulkan 加载失败（$err），已自动回退 CPU 并记录崩溃标记"
+                            resultHandle = nativeLoadModel(
+                                path,
+                                config.load.copy(nGpuLayers = 0).toJson(prefs.logEnabled)
+                            )
+                        }
+
+                        if (resultHandle == 0L) {
+                            probe.endGpuAttemptSuccess()
+                            val err = backendInfo().lastError.ifBlank { "nativeLoadModel returned 0" }
+                            state.value = EngineState.Error(err)
+                            return@withContext Result.failure(IllegalStateException(err))
+                        }
+
                         probe.endGpuAttemptSuccess()
-                        val err = backendInfo().lastError.ifBlank { "nativeLoadModel returned 0" }
-                        state.value = EngineState.Error(err)
-                        return@withLock Result.failure(IllegalStateException(err))
+                        handle = resultHandle
+                        loadedPath = path
+                        val info = ModelInfo.fromJson(nativeModelInfo(resultHandle))
+                        state.value = EngineState.Loaded(path, info)
+                        Result.success(LoadResult(info, fellBack, warning))
+                    } catch (t: Throwable) {
+                        state.value = EngineState.Error(t.message ?: "load failed")
+                        Result.failure(t)
                     }
-
-                    probe.endGpuAttemptSuccess()
-                    handle = resultHandle
-                    loadedPath = path
-                    val info = ModelInfo.fromJson(nativeModelInfo(resultHandle))
-                    state.value = EngineState.Loaded(path, info)
-                    Result.success(LoadResult(info, fellBack, warning))
-                } catch (t: Throwable) {
-                    state.value = EngineState.Error(t.message ?: "load failed")
-                    Result.failure(t)
                 }
             }
         }
 
     suspend fun unload() = withContext(Dispatchers.Default) {
         lock.withLock {
-            if (handle != 0L) {
-                nativeStop(handle)
-                nativeFreeModel(handle)
+            genLock.withLock {
+                if (handle != 0L) {
+                    nativeStop(handle)
+                    nativeFreeModel(handle)
+                }
+                handle = 0L
+                loadedPath = null
+                state.value = EngineState.Unloaded
             }
-            handle = 0L
-            loadedPath = null
-            state.value = EngineState.Unloaded
         }
     }
 
@@ -179,28 +191,39 @@ object LlamaEngine {
 
     fun generate(messages: List<ChatMessage>, params: SamplingParams): Flow<GenerationEvent> =
         callbackFlow {
-            val h = handle
-            if (h == 0L) {
-                trySend(GenerationEvent.Error("模型未加载"))
-                close()
-                return@callbackFlow
-            }
-            val callback = object : TokenCallback {
-                override fun onToken(text: String) {
-                    trySend(GenerationEvent.Token(text))
-                }
-
-                override fun onDone(reason: String) {
-                    trySend(GenerationEvent.Done(reason))
-                    close()
-                }
-            }
             val json = messagesToJson(messages)
             val paramsJson = params.toJson()
-            withContext(Dispatchers.Default) {
-                nativeGenerate(h, json, paramsJson, callback)
+            // Hold genLock for the whole generation so concurrent callers (chat UI
+            // + local API server) queue up instead of fighting over the KV cache.
+            // The handle is read *inside* the lock: a queued load/unload may have
+            // replaced the session while this caller was waiting.
+            genLock.withLock {
+                val h = handle
+                if (h == 0L) {
+                    trySend(GenerationEvent.Error("模型未加载"))
+                    close()
+                    return@withLock
+                }
+                val callback = object : TokenCallback {
+                    override fun onToken(text: String) {
+                        trySend(GenerationEvent.Token(text))
+                    }
+
+                    override fun onDone(reason: String) {
+                        trySend(GenerationEvent.Done(reason))
+                        close()
+                    }
+                }
+                try {
+                    withContext(Dispatchers.Default) {
+                        nativeGenerate(h, json, paramsJson, callback)
+                    }
+                    awaitClose { nativeStop(h) }
+                } catch (e: CancellationException) {
+                    nativeStop(h)
+                    throw e
+                }
             }
-            awaitClose { nativeStop(h) }
         }.buffer(Channel.UNLIMITED)
 
     // -----------------------------------------------------------------------

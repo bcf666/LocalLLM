@@ -1,0 +1,138 @@
+package com.local.llm.server
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.IBinder
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import com.local.llm.MainActivity
+import com.local.llm.R
+import com.local.llm.di.ServiceLocator
+
+/**
+ * Foreground service that keeps the process (and the loaded model) alive while
+ * the local OpenAI-compatible API is enabled.
+ */
+class LocalServerService : Service() {
+
+    override fun onCreate() {
+        super.onCreate()
+        ensureChannel()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP) {
+            LocalApiServer.stop()
+            stopForegroundCompat()
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        val prefs = ServiceLocator.prefs()
+        val requested = intent?.getIntExtra(EXTRA_PORT, -1) ?: -1
+        val port = if (requested in 1024..65535) requested else prefs.serverPort
+        prefs.serverPort = port
+
+        startForegroundCompat(port)
+        LocalApiServer.start(port)
+        if (!LocalApiServer.isRunning) {
+            // Bind failed (e.g. port in use): keep the error in ServerStatus for the
+            // UI and release the foreground notification.
+            stopForegroundCompat()
+            stopSelf()
+        }
+        return START_NOT_STICKY
+    }
+
+    override fun onDestroy() {
+        // Keep a bind error visible for the UI when the service stops itself.
+        if (LocalApiServer.isRunning) LocalApiServer.stop()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    private fun startForegroundCompat(port: Int) {
+        val notification = buildNotification(port)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
+    }
+
+    private fun stopForegroundCompat() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+        } else {
+            @Suppress("DEPRECATION")
+            stopForeground(true)
+        }
+    }
+
+    private fun ensureChannel() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val nm = getSystemService(NotificationManager::class.java) ?: return
+        if (nm.getNotificationChannel(CHANNEL_ID) != null) return
+        val channel = NotificationChannel(
+            CHANNEL_ID,
+            "本地 API 服务",
+            NotificationManager.IMPORTANCE_LOW
+        ).apply {
+            description = "在后台保持本地 OpenAI 兼容接口运行"
+            setShowBadge(false)
+        }
+        nm.createNotificationChannel(channel)
+    }
+
+    private fun buildNotification(port: Int): Notification {
+        val openIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val stopIntent = PendingIntent.getService(
+            this,
+            1,
+            Intent(this, LocalServerService::class.java).setAction(ACTION_STOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_server)
+            .setContentTitle("LocalLLM 本地 API 服务")
+            .setContentText("运行中 · http://127.0.0.1:$port/v1")
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setContentIntent(openIntent)
+            .addAction(0, "停止", stopIntent)
+            .build()
+    }
+
+    companion object {
+        private const val CHANNEL_ID = "localllm_server"
+        private const val NOTIFICATION_ID = 4201
+        const val ACTION_STOP = "com.local.llm.action.STOP_SERVER"
+        const val EXTRA_PORT = "port"
+
+        fun start(context: Context, port: Int) {
+            val intent = Intent(context, LocalServerService::class.java).putExtra(EXTRA_PORT, port)
+            ContextCompat.startForegroundService(context, intent)
+        }
+
+        fun stop(context: Context) {
+            runCatching { context.stopService(Intent(context, LocalServerService::class.java)) }
+        }
+    }
+}

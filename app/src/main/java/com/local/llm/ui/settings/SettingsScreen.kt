@@ -32,11 +32,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.local.llm.di.ServiceLocator
 import com.local.llm.engine.EffectTiming
+import com.local.llm.server.LocalApiServer
 import com.local.llm.ui.components.DropdownRow
 import com.local.llm.ui.components.ParamGroup
 import com.local.llm.ui.components.SwitchRow
@@ -48,12 +50,14 @@ import kotlinx.coroutines.launch
 @Composable
 fun SettingsScreen(
     onOpenGlobalParams: () -> Unit,
-    onOpenBackendInfo: () -> Unit
+    onOpenBackendInfo: () -> Unit,
+    onOpenServer: () -> Unit = {}
 ) {
     val prefs = ServiceLocator.prefs()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
+    val serverStatus by LocalApiServer.status.collectAsStateWithLifecycle()
     val defaultDir = remember { FileUtils.modelDir(context).absolutePath }
     var storagePath by remember { mutableStateOf(prefs.storageDir.ifBlank { defaultDir }) }
     var source by remember { mutableStateOf(prefs.defaultSource) }
@@ -129,6 +133,23 @@ fun SettingsScreen(
                     EffectTiming.IMMEDIATE) {
                     cellular = it
                     prefs.allowCellularDownload = it
+                }
+            }
+
+            ParamGroup(
+                "本地 API 服务",
+                "把本机加载的 GGUF 模型通过 OpenAI 兼容接口（/v1/chat/completions 等）共享给同一 Wi-Fi 下的设备"
+            ) {
+                Text(
+                    if (serverStatus.running) "运行中 · http://127.0.0.1:${serverStatus.port}/v1"
+                    else "已停止",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (serverStatus.running) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(onClick = onOpenServer, modifier = Modifier.fillMaxWidth()) {
+                    Text("本地 API 服务设置（开关 / 端口 / 日志）")
                 }
             }
 

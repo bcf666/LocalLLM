@@ -121,6 +121,11 @@ class AppPrefs(context: Context) {
         get() = sp.getString(KEY_THINKING, "medium") ?: "medium"
         set(value) = sp.edit().putString(KEY_THINKING, value).apply()
 
+    /** 本地 API 服务端口（1024-65535，默认 8081）。 */
+    var serverPort: Int
+        get() = sp.getInt(KEY_SERVER_PORT, 8081).coerceIn(1024, 65535)
+        set(value) = sp.edit().putInt(KEY_SERVER_PORT, value.coerceIn(1024, 65535)).apply()
+
     companion object {
         private const val KEY_SOURCE = "default_source"
         private const val KEY_LAST_SOURCE = "last_successful_source"
@@ -130,5 +135,6 @@ class AppPrefs(context: Context) {
         private const val KEY_CELLULAR = "allow_cellular"
         private const val KEY_PENDING_GPU = "pending_gpu_attempt"
         private const val KEY_THINKING = "thinking_level"
+        private const val KEY_SERVER_PORT = "server_port"
     }
 }

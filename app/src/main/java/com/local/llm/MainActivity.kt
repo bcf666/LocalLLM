@@ -39,6 +39,7 @@ import com.local.llm.ui.model.ModelListScreen
 import com.local.llm.ui.params.ParamsScreen
 import com.local.llm.ui.settings.BackendInfoScreen
 import com.local.llm.ui.settings.SettingsScreen
+import com.local.llm.ui.server.ServerScreen
 import com.local.llm.ui.theme.LocalLLMTheme
 import com.local.llm.data.repo.ParamRepository
 
@@ -63,6 +64,7 @@ private sealed interface Screen {
     data class Download(val initialSource: String) : Screen
     data class ModelParams(val path: String) : Screen
     data object BackendInfo : Screen
+    data object Server : Screen
 }
 
 private data class TabItem(val label: String, val icon: ImageVector, val screen: Screen)
@@ -148,7 +150,8 @@ private fun LocalLLMApp() {
                 )
                 Screen.Settings -> SettingsScreen(
                     onOpenGlobalParams = { push(Screen.Params) },
-                    onOpenBackendInfo = { push(Screen.BackendInfo) }
+                    onOpenBackendInfo = { push(Screen.BackendInfo) },
+                    onOpenServer = { push(Screen.Server) }
                 )
                 is Screen.Detail -> ModelDetailScreen(
                     path = current.path,
@@ -166,6 +169,7 @@ private fun LocalLLMApp() {
                     onBack = { pop() }
                 )
                 Screen.BackendInfo -> BackendInfoScreen(onBack = { pop() })
+                Screen.Server -> ServerScreen(onBack = { pop() })
             }
         }
     }
